@@ -1,0 +1,8 @@
+# Temporary local signing key. The public half is patch.pub.
+update/keys/patch.key
+
+__pycache__/
+*.pyc
+
+# Local notes. Not part of the project.
+stufftodoyet.txt

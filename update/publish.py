@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Publish the current build to update/public.
+
+Reads update/VERSION. Line 1 is the integer baked into the client.
+Line 2 is the label the menu shows after that client starts.
+Build the client after editing VERSION, then run this. Publishing refuses
+a client.dll that does not contain this version's label. The zip is the
+client that was just built. When testing an update, do not copy that dll
+over the installed one. The installed copy has to see the higher version
+and replace itself.
+
+TEMPORARY TEST KEY. The signature uses update/keys/patch.key.
+"""
+
+import hashlib
+import re
+import struct
+import sys
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common
+
+
+def _check_stored(blob):
+    off = 0
+    names = []
+    while off + 4 <= len(blob):
+        sig = struct.unpack_from("<I", blob, off)[0]
+        if sig in (0x02014B50, 0x06054B50):
+            break
+        if sig != 0x04034B50:
+            raise SystemExit(f"zip signature {sig:#x} at {off}")
+        flag, method = struct.unpack_from("<HH", blob, off + 6)
+        comp, un = struct.unpack_from("<II", blob, off + 18)
+        nl, el = struct.unpack_from("<HH", blob, off + 26)
+        if flag & ~0x800 or method != 0 or comp != un:
+            raise SystemExit("zip is not a stored archive the client will accept")
+        name = blob[off + 30 : off + 30 + nl]
+        names.append(name)
+        off += 30 + nl + el + comp
+    if names != [b"bin/client.dll", b"html/news_home.html"]:
+        raise SystemExit(f"zip names are {names!r}")
+
+
+def _require_this_build(version, label, dll):
+    header = (common.ROOT / "patch" / "upd_embed.h").read_text()
+    inc = (common.ROOT / "patch" / "upd_label.inc").read_text()
+    ver = re.search(r"(?m)^#define UPD_VERSION (\d+)\s*$", header)
+    lab = re.search(r'(?m)^#define UPD_LABEL "([^"]*)"\s*$', header)
+    if not ver or int(ver.group(1)) != version or not lab or lab.group(1) != label:
+        raise SystemExit(
+            "patch/upd_embed.h does not match update/VERSION. Rebuild before publishing."
+        )
+    if '.asciz " patch %s"' % label not in inc:
+        raise SystemExit(
+            "patch/upd_label.inc does not match update/VERSION. Rebuild before publishing."
+        )
+    if (" patch " + label).encode() not in dll.read_bytes():
+        raise SystemExit(
+            "client.dll does not contain this version. "
+            "Rebuild it after changing update/VERSION, then publish."
+        )
+
+
+def main():
+    version, label = common.read_version()
+    common.load_key()
+    dll = common.ROOT / "insurgency" / "bin" / "client.dll"
+    html = common.ROOT / "insurgency" / "html" / "news_home.html"
+    if not dll.exists() or not html.exists():
+        raise SystemExit("build the client and the page before publishing")
+    _require_this_build(version, label, dll)
+    common.PUBLIC.mkdir(parents=True, exist_ok=True)
+    zip_name = f"{version}.zip"
+    zip_path = common.PUBLIC / zip_name
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.write(dll, "bin/client.dll")
+        zf.write(html, "html/news_home.html")
+    blob = zip_path.read_bytes()
+    _check_stored(blob)
+    digest = hashlib.sha256(blob).hexdigest()
+    url = f"{common.PUBLIC_BASE}/{zip_name}"
+    manifest = common.canonical_manifest(version, label, len(blob), digest, url)
+    sig = common.sign_bytes(manifest, legacy=True, trusted=f"version:{version}")
+    (common.PUBLIC / "manifest.json").write_bytes(manifest)
+    (common.PUBLIC / "manifest.json.minisig").write_bytes(sig)
+    print(f"published version {version} ({label})")
+    print(f"zip {zip_path} {len(blob)} bytes")
+    print(common.MANIFEST_URL)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Compile the updater and check it against the temporary test key."""
+
+import hashlib
+import shutil
+import struct
+import subprocess
+import sys
+import zlib
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common
+
+PATCH = common.ROOT / "patch"
+BIN = Path("/tmp/upd_test")
+
+
+def run(cmd):
+    subprocess.run(cmd, check=True)
+
+
+def compile_test():
+    subprocess.run([sys.executable, str(common.UPDATE / "embed.py")], check=True)
+    cmd = [
+        "gcc", "-m32", "-O2", "-Wall", "-Wextra",
+        "-I", str(PATCH),
+        "-I", str(PATCH / "vendor"),
+        "-o", str(BIN),
+        str(PATCH / "upd_test.c"),
+        str(PATCH / "upd.c"),
+        str(PATCH / "sha256.c"),
+        str(PATCH / "blake2b.c"),
+        str(PATCH / "vendor" / "tweetnacl.c"),
+    ]
+    run(cmd)
+
+
+def local(name, data, method=0, flag=0):
+    nb = name.encode("ascii")
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    hdr = struct.pack(
+        "<IHHHHHIIIHH",
+        0x04034B50, 20, flag, method, 0, 0, crc, len(data), len(data), len(nb), 0,
+    )
+    return hdr + nb + data
+
+
+def finish(parts):
+    blob = b"".join(parts)
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(parts), len(parts), 0, 0, 0)
+    return blob + eocd
+
+
+def good_zip(dll, html):
+    buf = Path("/tmp/upd-good.zip")
+    if buf.exists():
+        buf.unlink()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("bin/client.dll", dll)
+        zf.writestr("html/news_home.html", html)
+    return buf.read_bytes()
+
+
+def write_case(www, manifest_label, version, zip_bytes, legacy=True, trusted=None, flip=None):
+    _ver, label = common.read_version()
+    url = f"{common.PUBLIC_BASE}/{version}.zip"
+    manifest = common.canonical_manifest(version, manifest_label, len(zip_bytes), hashlib.sha256(zip_bytes).hexdigest(), url)
+    sig = common.sign_bytes(manifest, legacy=legacy, trusted=trusted or f"version:{version}")
+    if flip == "manifest":
+        manifest = bytearray(manifest)
+        manifest[12] ^= 1
+        manifest = bytes(manifest)
+    if flip == "sig":
+        sig = bytearray(sig)
+        sig[-4] ^= 1
+        sig = bytes(sig)
+    (www / "manifest.json").write_bytes(manifest)
+    (www / "manifest.json.minisig").write_bytes(sig)
+    (www / f"{version}.zip").write_bytes(zip_bytes)
+
+
+def prepare(name):
+    root = Path("/tmp/upd-cases") / name
+    if root.exists():
+        shutil.rmtree(root)
+    game = root / "game"
+    www = root / "www"
+    (game / "bin").mkdir(parents=True)
+    (game / "html").mkdir()
+    www.mkdir()
+    (game / "bin" / "client.dll").write_bytes(b"old-dll")
+    return game, www
+
+
+def check(game, www, state, rc, zips, label=None):
+    cmd = [str(BIN), "check", str(game), str(www), state, str(rc), str(zips)]
+    if label:
+        cmd.append(label)
+    proc = subprocess.run(
+        cmd,
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout)
+        sys.stderr.write(proc.stderr)
+        raise SystemExit(f"check failed for {game.parent.name}")
+    print(proc.stdout.strip())
+
+
+def boot(game, www, state, rc, label=None):
+    cmd = [str(BIN), "boot", str(game), str(www), state, str(rc), "0"]
+    if label:
+        cmd.append(label)
+    proc = subprocess.run(
+        cmd,
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout)
+        sys.stderr.write(proc.stderr)
+        raise SystemExit(f"boot failed for {game.parent.name}")
+    print(proc.stdout.strip())
+
+
+def main():
+    compile_test()
+    proc = subprocess.run([str(BIN), "units"], text=True, capture_output=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    if proc.returncode != 0:
+        raise SystemExit("units failed")
+
+    version, label = common.read_version()
+    dll = b"new-dll-bytes"
+    html = b"<html>new</html>"
+    blob = good_zip(dll, html)
+
+    game, www = prepare("same")
+    write_case(www, "not-the-running-label", version, blob)
+    check(game, www, "same", 0, 0)
+    if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
+        raise SystemExit("equal version replaced the dll")
+
+    game, www = prepare("lower")
+    write_case(www, label, 0 if version > 0 else version, blob)
+    # version 0 is a legal manifest integer but not newer.
+    man = common.canonical_manifest(0, label, len(blob), hashlib.sha256(blob).hexdigest(), f"{common.PUBLIC_BASE}/0.zip")
+    sig = common.sign_bytes(man, legacy=True, trusted="version:0")
+    (www / "manifest.json").write_bytes(man)
+    (www / "manifest.json.minisig").write_bytes(sig)
+    (www / "0.zip").write_bytes(blob)
+    check(game, www, "same", 0, 0)
+
+    game, www = prepare("legacy")
+    write_case(www, "manifest-label-is-not-shown-yet", version + 1, blob, legacy=True)
+    check(game, www, "ready", 1, 1, label="manifest-label-is-not-shown-yet")
+    if (game / "bin" / "client.dll").read_bytes() != dll:
+        raise SystemExit("legacy update did not swap the dll")
+    if (game / "bin" / "client.dll.old").read_bytes() != b"old-dll":
+        raise SystemExit("legacy update did not keep the old dll")
+    if (game / "html" / "news_home.html").read_bytes() != html:
+        raise SystemExit("legacy update did not write the page")
+    if (game / "bin" / "client.dll.new").exists():
+        raise SystemExit("legacy update left client.dll.new behind")
+
+    game, www = prepare("prehash")
+    write_case(www, label, version + 1, blob, legacy=False)
+    check(game, www, "ready", 1, 1)
+    if (game / "bin" / "client.dll").read_bytes() != dll:
+        raise SystemExit("prehash update did not swap the dll")
+
+    game, www = prepare("badsig")
+    write_case(www, label, version + 1, blob, flip="sig")
+    check(game, www, "fail", -1, 0)
+    if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
+        raise SystemExit("bad signature replaced the dll")
+
+    game, www = prepare("badman")
+    write_case(www, label, version + 1, blob, flip="manifest")
+    check(game, www, "fail", -1, 0)
+
+    game, www = prepare("badhash")
+    write_case(www, label, version + 1, blob)
+    man = (www / "manifest.json").read_bytes()
+    # Keep the signature, change the zip the URL names.
+    (www / f"{version + 1}.zip").write_bytes(blob + b"x")
+    check(game, www, "fail", -1, 1)
+    if (game / "bin" / "client.dll.new").exists():
+        raise SystemExit("bad hash left client.dll.new")
+
+    hostile = [
+        ("dotdot", finish([
+            local("../bin/client.dll", dll),
+            local("html/news_home.html", html),
+        ])),
+        ("absolute", finish([
+            local("/bin/client.dll", dll),
+            local("html/news_home.html", html),
+        ])),
+        ("deflate", finish([
+            local("bin/client.dll", dll, method=8),
+            local("html/news_home.html", html),
+        ])),
+        ("descriptor", finish([
+            local("bin/client.dll", dll, flag=8),
+            local("html/news_home.html", html),
+        ])),
+        ("extra", finish([
+            local("bin/client.dll", dll),
+            local("html/news_home.html", html),
+            local("bin/other.dll", b"no"),
+        ])),
+        ("missing", finish([local("bin/client.dll", dll)])),
+    ]
+    for name, bad in hostile:
+        game, www = prepare(name)
+        write_case(www, label, version + 1, bad)
+        check(game, www, "fail", -1, 1)
+        if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
+            raise SystemExit(f"{name} replaced the dll")
+
+    game, www = prepare("https")
+    # The publisher refuses an https URL. The client must refuse one too.
+    man = (
+        '{"version":%d,"label":"%s","size":%d,"sha256":"%s","url":"%s"}\n'
+        % (version + 1, label, len(blob), hashlib.sha256(blob).hexdigest(), "https://127.0.0.1/x.zip")
+    ).encode("ascii")
+    sig = common.sign_bytes(man, legacy=True, trusted="version:https")
+    (www / "manifest.json").write_bytes(man)
+    (www / "manifest.json.minisig").write_bytes(sig)
+    check(game, www, "fail", -1, 0)
+
+    game, www = prepare("staged")
+    write_case(www, label, version + 1, blob)
+    (game / ".failmove").write_text("1")
+    check(game, www, "ready", 2, 1)
+    if (game / "bin" / "client.dll.new").read_bytes() != dll:
+        raise SystemExit("staged update did not leave client.dll.new")
+    if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
+        raise SystemExit("staged update renamed the live dll")
+
+    game, www = prepare("boot-idle")
+    boot(game, www, "idle", 0)
+
+    game, www = prepare("boot-same")
+    write_case(www, label, version, blob)
+    boot(game, www, "same", 0)
+    if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
+        raise SystemExit("boot replaced the dll for the same version")
+
+    game, www = prepare("boot-newer")
+    write_case(www, "offered-build", version + 1, blob)
+    boot(game, www, "idle", 0, label="offered-build")
+    if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
+        raise SystemExit("boot downloaded a newer dll")
+    if (game / "bin" / "client.dll.new").exists():
+        raise SystemExit("boot staged a newer dll")
+
+    game, www = prepare("boot-badsig")
+    write_case(www, label, version, blob, flip="sig")
+    boot(game, www, "fail", -1)
+
+    game, www = prepare("boot-swap")
+    (game / "bin" / "client.dll.new").write_bytes(dll)
+    boot(game, www, "ready", 1)
+    if (game / "bin" / "client.dll").read_bytes() != dll:
+        raise SystemExit("boot did not finish a staged swap")
+
+    print("selftest ok")
+
+
+if __name__ == "__main__":
+    main()

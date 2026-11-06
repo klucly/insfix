@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" type="text/css" href="css/font-awesome.css">
+<style>
+@font-face {
+	font-family: OratorStd;
+	src: url("media/fonts/OratorStd.otf") format("opentype");
+}
+@font-face {
+	font-family: FoundationSans-Bold;
+	src: url("media/fonts/FoundationSans-Bold.otf") format("opentype");
+}
+@font-face {
+	font-family: FoundationSans-Cond;
+	src: url("media/fonts/FoundationSans-Cond.otf") format("opentype");
+}
+html, body {
+	margin: 0;
+	padding: 0;
+	height: 100%;
+	background: rgb(10, 6, 6);
+	color: rgb(242, 235, 216);
+	font-family: FoundationSans-Cond, sans-serif;
+	overflow: hidden;
+}
+button, a {
+	font-family: inherit;
+	color: inherit;
+}
+#app {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 0;
+	bottom: 0;
+}
+header {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 0;
+	height: 48px;
+	box-sizing: border-box;
+	padding: 6px 8px;
+}
+.tabs, .tools {
+	position: absolute;
+	top: 6px;
+	height: 36px;
+}
+.tabs { left: 8px; }
+.tools { right: 8px; }
+.tab, .tool {
+	display: inline-block;
+	height: 36px;
+	margin: 0 4px 0 0;
+	padding: 0 12px;
+	box-sizing: border-box;
+	border: 1px solid rgba(242, 235, 216, 0.35);
+	background: rgba(27, 22, 22, 0.65);
+	color: rgb(242, 235, 216);
+	font-size: 16px;
+	line-height: 34px;
+	cursor: pointer;
+	vertical-align: top;
+	text-decoration: none;
+}
+.tab .fa, .tool .fa {
+	margin-right: 8px;
+	font-size: 15px;
+}
+.tab.on, .tool.on {
+	background: rgba(242, 235, 216, 0.14);
+	border-color: rgb(242, 235, 216);
+}
+.tab:hover, .tool:hover {
+	border-color: rgb(242, 235, 216);
+}
+#btn-update {
+	width: 6em;
+	margin-right: 0;
+	padding: 0;
+	text-align: center;
+	white-space: nowrap;
+}
+/* An anchor ignores :disabled, and this panel only hears a real href.
+   Inactive states drop the href and use this class. */
+#btn-update.is-disabled {
+	width: auto;
+	padding: 0 12px;
+	opacity: 0.4;
+	cursor: default;
+	border-color: rgba(242, 235, 216, 0.2);
+	pointer-events: none;
+}
+#btn-update.is-disabled:hover {
+	border-color: rgba(242, 235, 216, 0.2);
+}
+#btn-update .fa-spin {
+	display: inline-block;
+	-webkit-animation: upd-spin 0.8s infinite linear;
+	animation: upd-spin 0.8s infinite linear;
+}
+@-webkit-keyframes upd-spin {
+	from { -webkit-transform: rotate(0deg); }
+	to { -webkit-transform: rotate(359deg); }
+}
+@keyframes upd-spin {
+	from { transform: rotate(0deg); }
+	to { transform: rotate(359deg); }
+}
+#ver {
+	display: inline-block;
+	height: 36px;
+	margin-right: 8px;
+	line-height: 36px;
+	font-family: OratorStd, monospace;
+	font-size: 13px;
+	letter-spacing: 0.04em;
+	vertical-align: top;
+}
+#view-servers, #view-log, #view-news {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 48px;
+	bottom: 0;
+}
+.head, .row {
+	display: -webkit-box;
+	display: flex;
+	-webkit-box-orient: horizontal;
+	box-sizing: border-box;
+	width: 100%;
+}
+.head {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 0;
+	height: 28px;
+	padding: 0 124px 0 8px;
+	background: rgba(27, 22, 22, 0.95);
+	color: rgba(242, 235, 216, 0.7);
+	font-family: OratorStd, monospace;
+	font-size: 12px;
+	line-height: 28px;
+	letter-spacing: 0.04em;
+}
+#btn-filter {
+	position: absolute;
+	right: 8px;
+	top: 2px;
+	height: 24px;
+	margin: 0;
+	padding: 0 8px;
+	border: 1px solid rgba(242, 235, 216, 0.35);
+	background: rgba(10, 6, 6, 0.9);
+	color: rgb(242, 235, 216);
+	font-family: FoundationSans-Cond, sans-serif;
+	font-size: 14px;
+	line-height: 22px;
+	letter-spacing: 0;
+	text-align: center;
+	text-decoration: none;
+	white-space: nowrap;
+}
+#btn-filter:hover {
+	border-color: rgb(242, 235, 216);
+}
+#rows {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 28px;
+	bottom: 56px;
+	overflow-x: hidden;
+	overflow-y: auto;
+}
+.row {
+	min-height: 32px;
+	padding: 0 8px;
+	border-bottom: 1px solid rgba(242, 235, 216, 0.08);
+	line-height: 32px;
+	font-size: 16px;
+	cursor: pointer;
+}
+.row:hover { background: rgba(242, 235, 216, 0.06); }
+.row.on {
+	background: rgba(242, 235, 216, 0.1);
+	box-shadow: inset 3px 0 0 #cc2e19;
+}
+.head span, .row span { display: block; }
+.c-name { -webkit-box-flex: 1; flex: 1; width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fav-star {
+	display: inline-block;
+	margin-right: 6px;
+	color: #e8c36a;
+	font-size: 0.85em;
+	vertical-align: baseline;
+}
+.c-players { width: 12%; }
+.c-mode { width: 16%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-map { width: 20%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-ping { width: 9%; }
+.c-mods { width: 9%; }
+#empty {
+	padding: 28px 16px;
+	font-family: OratorStd, monospace;
+	font-size: 13px;
+	letter-spacing: 0.04em;
+}
+#join {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 56px;
+	box-sizing: border-box;
+	padding: 8px 10px;
+	background: rgb(27, 22, 22);
+	border-top: 1px solid rgba(242, 235, 216, 0.2);
+}
+#join-name {
+	display: block;
+	margin-right: 308px;
+	line-height: 40px;
+	font-size: 18px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+#join-fav {
+	position: absolute;
+	right: 150px;
+	top: 8px;
+	width: 148px;
+	height: 40px;
+	line-height: 38px;
+	box-sizing: border-box;
+	text-align: center;
+	text-decoration: none;
+	border: 1px solid rgba(242, 235, 216, 0.35);
+	background: rgba(27, 22, 22, 0.65);
+	color: rgb(242, 235, 216);
+	font-family: FoundationSans-Bold, sans-serif;
+	font-size: 16px;
+	letter-spacing: 0.04em;
+}
+#join-fav:hover {
+	border-color: rgb(242, 235, 216);
+	background: rgba(242, 235, 216, 0.14);
+}
+#join-go {
+	position: absolute;
+	right: 10px;
+	top: 8px;
+	width: 132px;
+	height: 40px;
+	line-height: 40px;
+	text-align: center;
+	text-decoration: none;
+	background: rgb(242, 235, 216);
+	color: rgb(27, 22, 22);
+	font-family: FoundationSans-Bold, sans-serif;
+	font-size: 16px;
+	letter-spacing: 0.06em;
+}
+#join-go:hover {
+	background: #cc2e19;
+	color: rgb(242, 235, 216);
+}
+.placeholder {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 40%;
+	text-align: center;
+	font-size: 22px;
+}
+.placeholder h1 {
+	margin: 0 0 12px;
+	font-family: OratorStd, monospace;
+	font-size: 18px;
+	font-weight: normal;
+	letter-spacing: 0.06em;
+}
+.placeholder p {
+	margin: 0 0 8px;
+	font-size: 18px;
+}
+::-webkit-scrollbar { width: 8px; }
+::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.35); }
+::-webkit-scrollbar-thumb { background: rgba(242, 235, 216, 0.45); }
+</style>
+</head>
+<body>
+<div id="app">
+	<header>
+		<div class="tabs">
+			<a class="tab on" id="tab-servers" href="favs://open"><i class="fa fa-server"></i><span>Active servers</span></a>
+			<button type="button" class="tab" id="tab-log"><i class="fa fa-file-text-o"></i><span>Change log</span></button>
+			<button type="button" class="tab" id="tab-news"><i class="fa fa-bullhorn"></i><span>Announcements</span></button>
+		</div>
+		<div class="tools">
+			<span id="ver"></span>
+			<a class="tool" id="btn-update" href="update://check">Update</a>
+		</div>
+	</header>
+
+	<section id="view-servers">
+		<div class="head">
+			<span class="c-name">Name</span>
+			<span class="c-players">Players</span>
+			<span class="c-mode">Mode</span>
+			<span class="c-map">Map</span>
+			<span class="c-ping">Ping</span>
+			<span class="c-mods">Mods</span>
+			<a class="mode-filter" id="btn-filter" href="filt://coop">Co-op + PvP</a>
+		</div>
+		<div id="rows"></div>
+		<div id="join" style="display:none">
+			<span id="join-name"></span>
+			<a id="join-fav" href="#">FAVORITE</a>
+			<a id="join-go" href="#">CONNECT</a>
+		</div>
+	</section>
+
+	<section id="view-log" style="display:none">
+		<div class="placeholder">
+			<h1>Change log</h1>
+			<p id="log-ver"></p>
+			<p>Notes for this build will show here.</p>
+		</div>
+	</section>
+
+	<section id="view-news" style="display:none">
+		<div class="placeholder">
+			<h1>Announcements</h1>
+			<p>Announcements will show here.</p>
+		</div>
+	</section>
+</div>
+<script src="menu_servers.js"></script>
+<script>
+(function () {
+	var view = "servers";
+	var selected = "";
+	var lastSig = null;
+	var have = false;
+	var filter = "both";
+	var pendingFilter = "";
+	var filterReady = false;
+
+	function show(name) {
+		view = name;
+		document.getElementById("view-servers").style.display = name === "servers" ? "block" : "none";
+		document.getElementById("view-log").style.display = name === "log" ? "block" : "none";
+		document.getElementById("view-news").style.display = name === "news" ? "block" : "none";
+		document.getElementById("tab-servers").className = "tab" + (name === "servers" ? " on" : "");
+		document.getElementById("tab-log").className = "tab" + (name === "log" ? " on" : "");
+		document.getElementById("tab-news").className = "tab" + (name === "news" ? " on" : "");
+	}
+
+	function text(el, value) {
+		el.appendChild(document.createTextNode(value));
+		return el;
+	}
+
+	function cell(className, value) {
+		var el = document.createElement("span");
+		el.className = className;
+		text(el, value);
+		return el;
+	}
+
+	function setJoin(on) {
+		document.getElementById("join").style.display = on ? "block" : "none";
+		document.getElementById("rows").style.bottom = on ? "56px" : "0";
+	}
+
+	function addStar(el) {
+		var star = document.createElement("i");
+		star.className = "fa fa-star fav-star";
+		el.appendChild(star);
+	}
+
+	function setBar(entry) {
+		var name = document.getElementById("join-name");
+		while (name.firstChild) name.removeChild(name.firstChild);
+		if (entry[9]) addStar(name);
+		text(name, entry[6] || entry[0]);
+		document.getElementById("join-go").href = "connect://" + entry[0] + ":" + entry[1];
+		var fav = document.getElementById("join-fav");
+		while (fav.firstChild) fav.removeChild(fav.firstChild);
+		var on = entry[9] ? 1 : 0;
+		text(fav, on ? "UNFAVORITE" : "FAVORITE");
+		fav.href = (on ? "unfav://" : "fav://") + entry[0] + ":" + entry[1];
+	}
+
+	function setStatus(message) {
+		var rows = document.getElementById("rows");
+		while (rows.firstChild) rows.removeChild(rows.firstChild);
+		var empty = document.createElement("div");
+		empty.id = "empty";
+		text(empty, message);
+		rows.appendChild(empty);
+		setJoin(false);
+		selected = "";
+	}
+
+	function filterNext(cur) {
+		if (cur === "both") return "coop";
+		if (cur === "coop") return "pvp";
+		return "both";
+	}
+
+	function filterLabel(cur) {
+		if (cur === "coop") return "Co-op";
+		if (cur === "pvp") return "PvP";
+		return "Co-op + PvP";
+	}
+
+	function isCoopMode(mode) {
+		return mode === "checkpoint" || mode === "hunt" || mode === "survival" || mode === "outpost" || mode === "conquer";
+	}
+
+	function passesFilter(row) {
+		if (row[9]) return true;
+		if (filter === "both") return true;
+		var mode = row[8] ? String(row[8]).toLowerCase() : "";
+		if (!mode) return true;
+		if (filter === "coop") return isCoopMode(mode);
+		return !isCoopMode(mode);
+	}
+
+	function paintFilter(cur, arm) {
+		filter = cur === "coop" || cur === "pvp" ? cur : "both";
+		var btn = document.getElementById("btn-filter");
+		var label = filterLabel(filter);
+		var shown = btn.firstChild ? btn.firstChild.nodeValue : "";
+		if (shown !== label) setText(btn, label);
+		if (arm) {
+			var href = "filt://" + filterNext(filter);
+			if (btn.getAttribute("href") !== href) btn.setAttribute("href", href);
+		}
+	}
+
+	function render() {
+		if ((!filterReady && !pendingFilter) || !window.MENU_LIVE) {
+			lastSig = null;
+			setStatus("Checking servers.");
+			return;
+		}
+		var raw = window.MENU_SERVERS || [];
+		have = true;
+		var sig = (window.MENU_DONE ? "1\n" : "0\n") + filter + "\n";
+		var i;
+		for (i = 0; i < raw.length; i++) sig += raw[i].join("\t") + "\n";
+		if (sig === lastSig) return;
+		lastSig = sig;
+		var list = [];
+		for (i = 0; i < raw.length; i++) {
+			if (!(raw[i][9] || raw[i][2] > 0)) continue;
+			if (!passesFilter(raw[i])) continue;
+			list.push(raw[i]);
+		}
+		list.sort(function (a, b) {
+			var af = a[9] ? 0 : 1;
+			var bf = b[9] ? 0 : 1;
+			if (af !== bf) return af - bf;
+			var ap = a[4] > 0 ? a[4] : 999999;
+			var bp = b[4] > 0 ? b[4] : 999999;
+			return ap - bp;
+		});
+		var rows = document.getElementById("rows");
+		var top = rows.scrollTop;
+		while (rows.firstChild) rows.removeChild(rows.firstChild);
+		if (!list.length) {
+			var msg = "Checking servers.";
+			if (window.MENU_DONE) {
+				if (filter === "coop") msg = "No Co-op servers with players right now.";
+				else if (filter === "pvp") msg = "No PvP servers with players right now.";
+				else msg = "No servers with players right now.";
+			}
+			setStatus(msg);
+			return;
+		}
+		var still = false;
+		for (i = 0; i < list.length; i++) {
+			var row = list[i];
+			var key = row[0] + ":" + row[1];
+			var el = document.createElement("div");
+			el.className = "row" + (key === selected ? " on" : "");
+			if (key === selected) {
+				still = true;
+				setBar(row);
+			}
+			el.setAttribute("data-key", key);
+			var nameCell = cell("c-name", "");
+			if (row[9]) addStar(nameCell);
+			text(nameCell, row[6] || row[0]);
+			el.appendChild(nameCell);
+			el.appendChild(cell("c-players", row[2] + " / " + row[3]));
+			el.appendChild(cell("c-mode", row[8] || ""));
+			el.appendChild(cell("c-map", row[7] || ""));
+			el.appendChild(cell("c-ping", row[4] > 0 ? String(row[4]) : "\u2014"));
+			el.appendChild(cell("c-mods", row[5] ? "Yes" : "No"));
+			(function (entry, entryKey) {
+				el.onclick = function () {
+					selected = entryKey;
+					var kids = rows.children;
+					var n;
+					for (n = 0; n < kids.length; n++) {
+						kids[n].className = kids[n].getAttribute("data-key") === entryKey ? "row on" : "row";
+					}
+					setBar(entry);
+					setJoin(true);
+				};
+			})(row, key);
+			rows.appendChild(el);
+		}
+		rows.scrollTop = top;
+		if (!still) {
+			selected = "";
+			setJoin(false);
+		} else {
+			setJoin(true);
+		}
+	}
+
+	function pull() {
+		var s = document.createElement("script");
+		s.src = "menu_servers.js?t=" + Date.now();
+		s.onload = function () {
+			if (s.parentNode) s.parentNode.removeChild(s);
+			render();
+		};
+		s.onerror = function () {
+			if (s.parentNode) s.parentNode.removeChild(s);
+			if (!window.MENU_LIVE) setStatus("Checking servers.");
+		};
+		document.body.appendChild(s);
+	}
+
+	function setText(el, value) {
+		while (el.firstChild) el.removeChild(el.firstChild);
+		el.appendChild(document.createTextNode(value));
+	}
+
+	function paintButton(btn, label, href, disabled) {
+		if (btn.getAttribute("data-mode") !== label) {
+			while (btn.firstChild) btn.removeChild(btn.firstChild);
+			if (label === "Updating") {
+				var icon = document.createElement("i");
+				icon.className = "fa fa-spinner fa-spin";
+				btn.appendChild(icon);
+			}
+			btn.appendChild(document.createTextNode(label));
+			btn.setAttribute("data-mode", label);
+		}
+		if (disabled) {
+			btn.removeAttribute("href");
+			btn.className = "tool is-disabled";
+		} else {
+			if (btn.getAttribute("href") !== href) btn.setAttribute("href", href);
+			btn.className = "tool";
+		}
+	}
+
+	function applyUpdate() {
+		var btn = document.getElementById("btn-update");
+		var ver = document.getElementById("ver");
+		var logver = document.getElementById("log-ver");
+		var st = window.UPDATE_STATE || "idle";
+		var label = "Update";
+		var href = "update://check";
+		var disabled = false;
+		var vcur = ver.firstChild ? ver.firstChild.nodeValue : "";
+		if (st === "busy") {
+			label = "Updating";
+			disabled = true;
+		} else if (st === "same") {
+			label = "Up to date";
+			disabled = true;
+		} else if (st === "ready") {
+			label = "Restart to take effect";
+			disabled = true;
+		} else if (st === "fail") {
+			label = "Failed";
+		}
+		paintButton(btn, label, href, disabled);
+		if (window.PATCH_LABEL && vcur !== window.PATCH_LABEL) setText(ver, window.PATCH_LABEL);
+		if (logver && window.PATCH_LABEL) {
+			var lcur = logver.firstChild ? logver.firstChild.nodeValue : "";
+			if (lcur !== window.PATCH_LABEL) setText(logver, window.PATCH_LABEL);
+		}
+		ver.style.display = st === "same" ? "none" : "";
+	}
+
+	function pullUpdate() {
+		var s = document.createElement("script");
+		s.src = "update_status.js?t=" + Date.now();
+		s.onload = function () {
+			if (s.parentNode) s.parentNode.removeChild(s);
+			applyUpdate();
+		};
+		s.onerror = function () {
+			if (s.parentNode) s.parentNode.removeChild(s);
+		};
+		document.body.appendChild(s);
+	}
+
+	function knownFilter(value) {
+		return value === "coop" || value === "pvp" || value === "both";
+	}
+
+	function pullFilter() {
+		var s = document.createElement("script");
+		s.src = "menu_filter.js?t=" + Date.now();
+		s.onload = function () {
+			if (s.parentNode) s.parentNode.removeChild(s);
+			var v = window.MENU_FILTER;
+			if (!knownFilter(v)) v = "both";
+			filterReady = true;
+			if (pendingFilter) {
+				if (v !== pendingFilter) return;
+				pendingFilter = "";
+				paintFilter(v, true);
+				render();
+				return;
+			}
+			if (v !== filter) paintFilter(v, true);
+			render();
+		};
+		s.onerror = function () {
+			if (s.parentNode) s.parentNode.removeChild(s);
+			filterReady = true;
+			if (!pendingFilter) render();
+		};
+		document.body.appendChild(s);
+	}
+
+	document.getElementById("tab-servers").onclick = function () { show("servers"); };
+	document.getElementById("tab-log").onclick = function () { show("log"); };
+	document.getElementById("tab-news").onclick = function () { show("news"); };
+	document.getElementById("btn-filter").onclick = function () {
+		var href = this.getAttribute("href") || "";
+		var nxt = href.substring(0, 7) === "filt://" ? href.substring(7) : "";
+		if (!knownFilter(nxt)) return;
+		pendingFilter = nxt;
+		paintFilter(nxt, false);
+		render();
+	};
+	show("servers");
+	render();
+	setInterval(pull, 500);
+	pullUpdate();
+	setInterval(pullUpdate, 500);
+	pullFilter();
+	setInterval(pullFilter, 500);
+})();
+</script>
+</body>
+</html>

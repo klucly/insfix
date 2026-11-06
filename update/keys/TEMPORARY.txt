@@ -1,0 +1,10 @@
+TEMPORARY TEST KEY. Replace this key before any real release.
+
+This pair has no passphrase because it is only for the local update test.
+Do not use it for a release, and do not copy it onto a server players can reach.
+The real secret key stays on the unplugged drive.
+
+patch.key is an unencrypted minisign secret key.
+patch.pub is the public half. The client is built with that public half.
+Replace both files, then rebuild, so the client stops trusting this key.
+The baked manifest URL is plain HTTP on 127.0.0.1 for this test only.

@@ -1,0 +1,594 @@
+/* Signed update check.
+   TEMPORARY TEST KEY. The public key and the manifest URL are generated
+   into upd_embed.h from update/keys. Replace that key before any real
+   release. The page never chooses the download. This code asks only for
+   the baked manifest, checks the signature, then uses the URL inside it.
+   Plain HTTP is for the local test server. HTTPS is a later change in
+   upd_win.c (WINHTTP_FLAG_SECURE), not a change to the page. */
+
+#include "upd.h"
+#include "upd_embed.h"
+
+extern int crypto_sign_ed25519_tweet_open(unsigned char *m, unsigned long long *mlen,
+                                          const unsigned char *sm, unsigned long long n,
+                                          const unsigned char *pk);
+void sha256(unsigned char out[32], const unsigned char *in, unsigned long long n);
+void blake2b_512(unsigned char out[64], const unsigned char *in, unsigned long long n);
+
+enum {
+    MAN_CAP = 4096,
+    SIG_CAP = 2048,
+    ZIP_CAP = 12u * 1024u * 1024u,
+    HTML_CAP = 256u * 1024u,
+    PATH_CAP = 520,
+    LABEL_CAP = 48,
+    COMMENT_CAP = 256
+};
+
+struct scratch {
+    unsigned char man[MAN_CAP];
+    unsigned char sig[SIG_CAP];
+    unsigned char sm[MAN_CAP + 64];
+    unsigned char opened[MAN_CAP + 64];
+    unsigned char gmsg[64 + COMMENT_CAP];
+    unsigned char pre[64];
+    unsigned char hash[32];
+    unsigned char sigbin[74];
+    unsigned char gsig[64];
+};
+
+struct man_info {
+    unsigned version;
+    unsigned size;
+    char sha[65];
+    char url[180];
+    char label[LABEL_CAP + 1];
+};
+
+struct zip_got {
+    const unsigned char *dll;
+    unsigned dll_n;
+    const unsigned char *html;
+    unsigned html_n;
+};
+
+static unsigned ru16(const unsigned char *p) {
+    return (unsigned)p[0] | ((unsigned)p[1] << 8);
+}
+
+static unsigned ru32(const unsigned char *p) {
+    return (unsigned)p[0] | ((unsigned)p[1] << 8) |
+           ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+}
+
+static unsigned lit_len(const char *s) {
+    unsigned n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+static unsigned copy_lit(char *dst, unsigned cap, unsigned n, const char *s) {
+    while (*s) {
+        if (n + 1 >= cap) return cap;
+        dst[n++] = *s++;
+    }
+    return n;
+}
+
+static unsigned copy_u(char *dst, unsigned cap, unsigned n, unsigned v) {
+    char tmp[16];
+    unsigned i = 0;
+    if (v == 0) tmp[i++] = '0';
+    while (v) {
+        tmp[i++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    while (i > 0) {
+        if (n + 1 >= cap) return cap;
+        dst[n++] = tmp[--i];
+    }
+    return n;
+}
+
+static int path_join(unsigned short *dst, const unsigned short *dir, const char *rel) {
+    unsigned n = 0;
+    unsigned i;
+    if (!dir || !dir[0]) return -1;
+    while (dir[n]) {
+        if (n + 1 >= PATH_CAP) return -1;
+        dst[n] = dir[n];
+        n++;
+    }
+    for (i = 0; rel[i]; i++) {
+        if (n + 1 >= PATH_CAP) return -1;
+        dst[n++] = (unsigned char)rel[i];
+    }
+    dst[n] = 0;
+    return 0;
+}
+
+/* `label` is what the menu shows beside the button. A newer manifest
+   passes its own title. NULL keeps the running build's title. */
+static int write_status(const struct upd_host *host, const char *state, const char *label) {
+    unsigned short path[PATH_CAP];
+    char buf[256];
+    unsigned n = 0;
+    if (!label || !label[0]) label = UPD_LABEL;
+    if (path_join(path, host->game, "\\html\\update_status.js") != 0) return -1;
+    n = copy_lit(buf, sizeof buf, n, "window.PATCH_VER=");
+    n = copy_u(buf, sizeof buf, n, UPD_VERSION);
+    n = copy_lit(buf, sizeof buf, n, ";\nwindow.PATCH_LABEL=\"");
+    n = copy_lit(buf, sizeof buf, n, label);
+    n = copy_lit(buf, sizeof buf, n, "\";\nwindow.UPDATE_STATE=\"");
+    n = copy_lit(buf, sizeof buf, n, state);
+    n = copy_lit(buf, sizeof buf, n, "\";\n");
+    if (n >= sizeof buf) return -1;
+    return host->write_file(host->ctx, path, buf, n);
+}
+
+static int b64val(int c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static int b64dec(const unsigned char *s, unsigned len, unsigned char *out, unsigned cap,
+                  unsigned *outn) {
+    unsigned n = 0;
+    unsigned i;
+    if (len == 0 || (len & 3u) != 0) return -1;
+    for (i = 0; i < len; i += 4) {
+        int a, b, c, d, pad = 0;
+        a = b64val(s[i]);
+        b = b64val(s[i + 1]);
+        if (a < 0 || b < 0) return -1;
+        if (s[i + 2] == '=') {
+            c = 0;
+            pad = 2;
+            if (s[i + 3] != '=') return -1;
+        } else {
+            c = b64val(s[i + 2]);
+            if (c < 0) return -1;
+            if (s[i + 3] == '=') pad = 1;
+        }
+        if (pad == 2) d = 0;
+        else if (pad == 1) d = 0;
+        else {
+            d = b64val(s[i + 3]);
+            if (d < 0) return -1;
+        }
+        if (pad && i + 4 != len) return -1;
+        if (n >= cap) return -1;
+        out[n++] = (unsigned char)((a << 2) | (b >> 4));
+        if (pad == 2) break;
+        if (n >= cap) return -1;
+        out[n++] = (unsigned char)(((b & 15) << 4) | (c >> 2));
+        if (pad == 1) break;
+        if (n >= cap) return -1;
+        out[n++] = (unsigned char)(((c & 3) << 6) | d);
+    }
+    *outn = n;
+    return 0;
+}
+
+static int ed_ok(struct scratch *sc, const unsigned char sig[64], const unsigned char *msg,
+                 unsigned n, const unsigned char pk[32]) {
+    unsigned long long mlen = 0;
+    unsigned i;
+    if (n > MAN_CAP) return -1;
+    for (i = 0; i < 64; i++) sc->sm[i] = sig[i];
+    for (i = 0; i < n; i++) sc->sm[64 + i] = msg[i];
+    if (crypto_sign_ed25519_tweet_open(sc->opened, &mlen, sc->sm,
+                                       (unsigned long long)n + 64, pk) != 0)
+        return -1;
+    if (mlen != n) return -1;
+    return 0;
+}
+
+static const unsigned char *line_end(const unsigned char *p, const unsigned char *end) {
+    while (p < end && *p != '\n' && *p != '\r') p++;
+    return p;
+}
+
+static const unsigned char *skip_eol(const unsigned char *p, const unsigned char *end) {
+    if (p < end && *p == '\r') p++;
+    if (p < end && *p == '\n') p++;
+    return p;
+}
+
+static int has_prefix(const unsigned char *p, unsigned n, const char *lit) {
+    unsigned i;
+    for (i = 0; lit[i]; i++) {
+        if (i >= n || p[i] != (unsigned char)lit[i]) return 0;
+    }
+    return 1;
+}
+
+/* Minisign. "ED" is an ordinary Ed25519 signature over the BLAKE2b-512
+   of the file. "Ed" is the legacy signature over the raw file. The global
+   signature covers the 64-byte file signature plus the trusted comment
+   with the prefix and the newline removed. */
+static int verify_sig(struct scratch *sc, const unsigned char *msg, unsigned msg_n,
+                      const unsigned char *file, unsigned file_n) {
+    const char *untrusted = "untrusted comment: ";
+    const char *trusted = "trusted comment: ";
+    const unsigned char *end = file + file_n;
+    const unsigned char *p = file;
+    const unsigned char *ls;
+    const unsigned char *le;
+    const unsigned char *comment;
+    unsigned comment_n;
+    unsigned sig_n = 0;
+    unsigned gsig_n = 0;
+    unsigned i;
+    unsigned tr_len;
+
+    ls = p;
+    le = line_end(ls, end);
+    if (!has_prefix(ls, (unsigned)(le - ls), untrusted)) return -1;
+    p = skip_eol(le, end);
+
+    ls = p;
+    le = line_end(ls, end);
+    if (b64dec(ls, (unsigned)(le - ls), sc->sigbin, sizeof sc->sigbin, &sig_n) != 0) return -1;
+    if (sig_n != 74) return -1;
+    p = skip_eol(le, end);
+
+    ls = p;
+    le = line_end(ls, end);
+    tr_len = lit_len(trusted);
+    if (!has_prefix(ls, (unsigned)(le - ls), trusted)) return -1;
+    comment = ls + tr_len;
+    comment_n = (unsigned)(le - comment);
+    if (comment_n > COMMENT_CAP) return -1;
+    p = skip_eol(le, end);
+
+    ls = p;
+    le = line_end(ls, end);
+    if (b64dec(ls, (unsigned)(le - ls), sc->gsig, sizeof sc->gsig, &gsig_n) != 0) return -1;
+    if (gsig_n != 64) return -1;
+    p = skip_eol(le, end);
+    if (p != end) return -1;
+
+    for (i = 0; i < 8; i++) {
+        if (sc->sigbin[2 + i] != UPD_KEYNUM[i]) return -1;
+    }
+    if (sc->sigbin[0] == 'E' && sc->sigbin[1] == 'D') {
+        blake2b_512(sc->pre, msg, msg_n);
+        if (ed_ok(sc, sc->sigbin + 10, sc->pre, 64, UPD_PK) != 0) return -1;
+    } else if (sc->sigbin[0] == 'E' && sc->sigbin[1] == 'd') {
+        if (ed_ok(sc, sc->sigbin + 10, msg, msg_n, UPD_PK) != 0) return -1;
+    } else {
+        return -1;
+    }
+    for (i = 0; i < 64; i++) sc->gmsg[i] = sc->sigbin[10 + i];
+    for (i = 0; i < comment_n; i++) sc->gmsg[64 + i] = comment[i];
+    return ed_ok(sc, sc->gsig, sc->gmsg, 64 + comment_n, UPD_PK);
+}
+
+static int parse_u32(const char **pp, const char *end, unsigned *out) {
+    const char *p = *pp;
+    unsigned v = 0;
+    int digits = 0;
+    if (p >= end || *p < '0' || *p > '9') return -1;
+    if (p + 1 < end && *p == '0' && p[1] >= '0' && p[1] <= '9') return -1;
+    while (p < end && *p >= '0' && *p <= '9') {
+        unsigned d = (unsigned)(*p - '0');
+        if (v > 429496729u || (v == 429496729u && d > 5u)) return -1;
+        v = v * 10u + d;
+        p++;
+        digits++;
+        if (digits > 10) return -1;
+    }
+    *pp = p;
+    *out = v;
+    return 0;
+}
+
+static int parse_manifest(const unsigned char *m, unsigned n, struct man_info *out) {
+    const char *p;
+    const char *end;
+    unsigned i;
+    if (n == 0 || n > MAN_CAP) return -1;
+    if (m[n - 1] == '\n') n--;
+    if (n == 0 || m[n - 1] == '\r') return -1;
+    p = (const char *)m;
+    end = p + n;
+    if (!has_prefix((const unsigned char *)p, (unsigned)(end - p), "{\"version\":")) return -1;
+    p += lit_len("{\"version\":");
+    if (parse_u32(&p, end, &out->version) != 0) return -1;
+    if (!has_prefix((const unsigned char *)p, (unsigned)(end - p), ",\"label\":\"")) return -1;
+    p += lit_len(",\"label\":\"");
+    i = 0;
+    while (p < end && *p != '"') {
+        if ((unsigned char)*p < 0x20 || *p == '\\') return -1;
+        if (i >= LABEL_CAP) return -1;
+        out->label[i++] = *p++;
+    }
+    out->label[i] = 0;
+    if (i == 0 || p >= end || *p != '"') return -1;
+    p++;
+    if (!has_prefix((const unsigned char *)p, (unsigned)(end - p), ",\"size\":")) return -1;
+    p += lit_len(",\"size\":");
+    if (parse_u32(&p, end, &out->size) != 0) return -1;
+    if (out->size == 0 || out->size > ZIP_CAP) return -1;
+    if (!has_prefix((const unsigned char *)p, (unsigned)(end - p), ",\"sha256\":\"")) return -1;
+    p += lit_len(",\"sha256\":\"");
+    if (p + 64 > end) return -1;
+    for (i = 0; i < 64; i++) {
+        char c = p[i];
+        int hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        if (!hex) return -1;
+        out->sha[i] = c;
+    }
+    out->sha[64] = 0;
+    p += 64;
+    if (!has_prefix((const unsigned char *)p, (unsigned)(end - p), "\",\"url\":\"")) return -1;
+    p += lit_len("\",\"url\":\"");
+    if (!has_prefix((const unsigned char *)p, (unsigned)(end - p), "http://")) return -1;
+    i = 0;
+    while (p < end && *p != '"') {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x21 || c == '\\' || c == '"') return -1;
+        if (i + 1 >= sizeof out->url) return -1;
+        out->url[i++] = (char)c;
+        p++;
+    }
+    out->url[i] = 0;
+    if (i < lit_len("http://") + 1 || p >= end || *p != '"') return -1;
+    p++;
+    if (p >= end || *p != '}') return -1;
+    p++;
+    if (p != end) return -1;
+    return 0;
+}
+
+static int hex_eq(const unsigned char raw[32], const char *hex) {
+    static const char *digits = "0123456789abcdef";
+    unsigned i;
+    for (i = 0; i < 32; i++) {
+        if (hex[i * 2] != digits[raw[i] >> 4]) return -1;
+        if (hex[i * 2 + 1] != digits[raw[i] & 15]) return -1;
+    }
+    return 0;
+}
+
+static int name_is(const unsigned char *name, unsigned n, const char *lit) {
+    unsigned i;
+    for (i = 0; lit[i]; i++) {
+        if (i >= n || name[i] != (unsigned char)lit[i]) return 0;
+    }
+    return i == n;
+}
+
+static int name_bad(const unsigned char *name, unsigned n) {
+    unsigned i;
+    if (n == 0 || name[0] == '/' || name[0] == '\\') return 1;
+    for (i = 0; i < n; i++) {
+        if (name[i] == '\\' || name[i] < 0x20) return 1;
+        if (name[i] == '.' && i + 1 < n && name[i + 1] == '.') return 1;
+    }
+    return 0;
+}
+
+static int zip_take(const unsigned char *z, unsigned n, struct zip_got *g) {
+    unsigned off = 0;
+    g->dll = 0;
+    g->html = 0;
+    g->dll_n = 0;
+    g->html_n = 0;
+    while (off + 4 <= n) {
+        unsigned sig = ru32(z + off);
+        unsigned flags, method, comp, un, nl, el;
+        const unsigned char *name;
+        const unsigned char *data;
+        if (sig == 0x02014b50u || sig == 0x06054b50u) break;
+        if (sig != 0x04034b50u) return -1;
+        if (off + 30 > n) return -1;
+        flags = ru16(z + off + 6);
+        method = ru16(z + off + 8);
+        comp = ru32(z + off + 18);
+        un = ru32(z + off + 22);
+        nl = ru16(z + off + 26);
+        el = ru16(z + off + 28);
+        /* Bit 11 is the UTF-8 name flag. Encryption, data descriptors,
+           and every other flag are rejected. */
+        if ((flags & ~0x800u) != 0) return -1;
+        if (method != 0 || comp != un) return -1;
+        if (nl == 0 || nl > 128) return -1;
+        if (off + 30 + nl + el < off || off + 30 + nl + el + comp > n) return -1;
+        name = z + off + 30;
+        data = name + nl + el;
+        if (name_bad(name, nl)) return -1;
+        if (name_is(name, nl, "bin/client.dll")) {
+            if (g->dll || un > ZIP_CAP) return -1;
+            g->dll = data;
+            g->dll_n = un;
+        } else if (name_is(name, nl, "html/news_home.html")) {
+            if (g->html || un > HTML_CAP) return -1;
+            g->html = data;
+            g->html_n = un;
+        } else {
+            return -1;
+        }
+        off += 30 + nl + el + comp;
+    }
+    if (!g->dll || !g->html) return -1;
+    return 0;
+}
+
+static int swap_dll(const struct upd_host *host) {
+    unsigned short cur[PATH_CAP];
+    unsigned short oldp[PATH_CAP];
+    unsigned short neu[PATH_CAP];
+    if (path_join(neu, host->game, "\\bin\\client.dll.new") != 0) return -1;
+    if (path_join(cur, host->game, "\\bin\\client.dll") != 0) return -1;
+    if (path_join(oldp, host->game, "\\bin\\client.dll.old") != 0) return -1;
+    if (!host->exists(host->ctx, neu)) return 0;
+    if (!host->exists(host->ctx, cur)) {
+        if (host->move_file(host->ctx, neu, cur) != 0) return 2;
+        return 1;
+    }
+    /* A loaded client.dll can be renamed. It cannot be overwritten. */
+    if (host->move_file(host->ctx, cur, oldp) != 0) return 2;
+    if (host->move_file(host->ctx, neu, cur) != 0) {
+        host->move_file(host->ctx, oldp, cur);
+        return 2;
+    }
+    return 1;
+}
+
+static int install_html(const struct upd_host *host, const void *data, unsigned n) {
+    unsigned short fin[PATH_CAP];
+    unsigned short tmp[PATH_CAP];
+    if (path_join(fin, host->game, "\\html\\news_home.html") != 0) return -1;
+    if (path_join(tmp, host->game, "\\html\\news_home.html.new") != 0) return -1;
+    if (host->write_file(host->ctx, tmp, data, n) != 0) return -1;
+    if (host->move_file(host->ctx, tmp, fin) != 0) {
+        host->delete_file(host->ctx, tmp);
+        if (host->write_file(host->ctx, fin, data, n) != 0) return -1;
+    }
+    return 0;
+}
+
+static void fail(const struct upd_host *host, int wrote_dll) {
+    unsigned short neu[PATH_CAP];
+    unsigned short html[PATH_CAP];
+    write_status(host, "fail", 0);
+    /* A client.dll.new left by an earlier successful check stays put.
+       Only the file this attempt wrote is removed. */
+    if (wrote_dll && path_join(neu, host->game, "\\bin\\client.dll.new") == 0)
+        host->delete_file(host->ctx, neu);
+    if (path_join(html, host->game, "\\html\\news_home.html.new") == 0)
+        host->delete_file(host->ctx, html);
+}
+
+int upd_parent_game(unsigned short *dst, unsigned cap, const unsigned short *mod, unsigned n) {
+    static const char tail[] = "\\bin\\client.dll";
+    unsigned tlen = lit_len(tail);
+    unsigned i;
+    if (!dst || !mod || n < tlen || cap < 2) return -1;
+    for (i = 0; i < tlen; i++) {
+        unsigned short want = (unsigned char)tail[i];
+        unsigned short got = mod[n - tlen + i];
+        if (want == '\\') {
+            if (got != '\\' && got != '/') return -1;
+        } else {
+            if (got >= 'A' && got <= 'Z') got = (unsigned short)(got - 'A' + 'a');
+            if (got != want) return -1;
+        }
+    }
+    n -= tlen;
+    if (n == 0 || n + 1 > cap) return -1;
+    for (i = 0; i < n; i++) dst[i] = mod[i];
+    dst[n] = 0;
+    return 0;
+}
+
+/* 0 is a verified manifest. 1 is no answer. -1 is a bad signature or body. */
+static int load_manifest(const struct upd_host *host, struct scratch *sc, struct man_info *man) {
+    unsigned man_n = 0;
+    unsigned sig_n = 0;
+    if (host->fetch(host->ctx, UPD_MANIFEST_URL, sc->man, MAN_CAP, &man_n) != 0 || man_n == 0)
+        return 1;
+    if (host->fetch(host->ctx, UPD_SIG_URL, sc->sig, SIG_CAP, &sig_n) != 0 || sig_n == 0)
+        return 1;
+    if (verify_sig(sc, sc->man, man_n, sc->sig, sig_n) != 0) return -1;
+    if (parse_manifest(sc->man, man_n, man) != 0) return -1;
+    return 0;
+}
+
+int upd_run(const struct upd_host *host, int full) {
+    struct scratch *sc;
+    struct man_info man;
+    struct zip_got got;
+    unsigned zip_n = 0;
+    unsigned char *zip = 0;
+    unsigned short dll_new[PATH_CAP];
+    int swapped;
+    int looked;
+    int wrote_dll = 0;
+    int rc = -1;
+
+    if (!host || !host->game || !host->alloc || !host->release || !host->fetch ||
+        !host->write_file || !host->move_file || !host->delete_file || !host->exists)
+        return -1;
+
+    if (!full) {
+        swapped = swap_dll(host);
+        if (swapped < 0) {
+            write_status(host, "fail", 0);
+            return -1;
+        }
+        if (swapped != 0) {
+            write_status(host, "ready", 0);
+            return swapped;
+        }
+        sc = (struct scratch *)host->alloc(host->ctx, sizeof *sc);
+        if (!sc) {
+            write_status(host, "fail", 0);
+            return -1;
+        }
+        looked = load_manifest(host, sc, &man);
+        host->release(host->ctx, sc);
+        if (looked > 0) {
+            write_status(host, "idle", 0);
+            return 0;
+        }
+        if (looked < 0) {
+            write_status(host, "fail", 0);
+            return -1;
+        }
+        /* A newer manifest stays on Update and shows that build's title.
+           The click downloads it. */
+        if (man.version <= UPD_VERSION) {
+            write_status(host, "same", 0);
+            return 0;
+        }
+        write_status(host, "idle", man.label);
+        return 0;
+    }
+
+    /* The page polls this file. Write busy before any network so the
+       button can change while the download is still running. */
+    write_status(host, "busy", 0);
+    sc = (struct scratch *)host->alloc(host->ctx, sizeof *sc);
+    if (!sc) {
+        write_status(host, "fail", 0);
+        return -1;
+    }
+    if (load_manifest(host, sc, &man) != 0) goto bad;
+    if (man.version <= UPD_VERSION) {
+        write_status(host, "same", 0);
+        rc = 0;
+        goto out;
+    }
+    write_status(host, "busy", man.label);
+    zip = (unsigned char *)host->alloc(host->ctx, man.size);
+    if (!zip) goto bad;
+    if (host->fetch(host->ctx, man.url, zip, man.size, &zip_n) != 0 || zip_n != man.size)
+        goto bad;
+    sha256(sc->hash, zip, zip_n);
+    if (hex_eq(sc->hash, man.sha) != 0) goto bad;
+    if (zip_take(zip, zip_n, &got) != 0) goto bad;
+    if (path_join(dll_new, host->game, "\\bin\\client.dll.new") != 0) goto bad;
+    if (host->write_file(host->ctx, dll_new, got.dll, got.dll_n) != 0) goto bad;
+    wrote_dll = 1;
+    if (install_html(host, got.html, got.html_n) != 0) goto bad;
+    swapped = swap_dll(host);
+    if (swapped == 1 || swapped == 2) {
+        write_status(host, "ready", man.label);
+        rc = swapped;
+        goto out;
+    }
+bad:
+    fail(host, wrote_dll);
+    rc = -1;
+out:
+    if (zip) host->release(host->ctx, zip);
+    host->release(host->ctx, sc);
+    return rc;
+}

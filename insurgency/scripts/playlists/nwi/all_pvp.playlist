@@ -1,0 +1,28 @@
+// Shows every PvP server, including custom. The client patch files those
+// servers in from their own playlist tags. An empty map list means no map
+// restriction.
+
+"playlist"
+{
+	"name"					"All of pvp"
+	"description"			""
+	"category"				"pvp"
+
+	"sv_pure"
+	{
+		"default"			"-1"
+	}
+
+	"allowed_maps"
+	{
+	}
+
+	"filters"
+	{
+		"players"
+		{
+			"min"			"0"
+			"max"			"48"
+		}
+	}
+}
