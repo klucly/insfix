@@ -133,6 +133,17 @@ SITES = [
         8,
         "hook_chat",
     ),
+    # CHLClient startup. The first call installs a hook in the already
+    # loaded engine sound start. The eight bytes are push ebp, mov ebp,
+    # and the call. No relocation sits under them.
+    (
+        "install muted voice sounds",
+        0x100E29F0,
+        "558bece85854ffff",
+        "jmp",
+        8,
+        "hook_cl_init",
+    ),
 ]
 
 # In-place bytes. These are not jumps into the cave.

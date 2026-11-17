@@ -3,8 +3,8 @@
    The manifest URL is plain HTTP on localhost for the test server only. */
 #ifndef UPD_EMBED_H
 #define UPD_EMBED_H
-#define UPD_VERSION 6
-#define UPD_LABEL "1.0.5 alpha"
+#define UPD_VERSION 7
+#define UPD_LABEL "1.0.6 alpha"
 #define UPD_MANIFEST_URL "http://127.0.0.1:8765/manifest.json"
 #define UPD_SIG_URL "http://127.0.0.1:8765/manifest.json.minisig"
 static const unsigned char UPD_KEYNUM[8] = { 0x47, 0x36, 0xc1, 0x8c, 0x59, 0xfd, 0x61, 0xd5 };

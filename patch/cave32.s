@@ -7549,6 +7549,7 @@ hook_menu:
     call base
     push ebx
     mov ebx, eax
+    call vm_install
     cmp byte ptr [ebx + upd_boot - vars], 0
     jne hm_upd_skip
     mov byte ptr [ebx + upd_boot - vars], 1
@@ -7781,6 +7782,222 @@ qm_go:
     mov eax, 0x10e0
     jmp 0x101382e8
 
+# Client startup. engine.dll is already loaded, because it loaded this
+# DLL. Install the sound hook once, then replay the stolen prologue.
+.globl hook_cl_init
+hook_cl_init:
+    push ecx
+    call vm_install
+    pop ecx
+    push ebp
+    mov ebp, esp
+    call 0x100d7e50
+    jmp 0x100e29f8
+
+# engine S_StartSound(params). params+4 is the entity and params+0xc is
+# the sound object. A locally muted player's spoken line (the path
+# contains "player/voice", which is the radio command and the short
+# voice responses) returns here. Gunshots and footsteps use other paths
+# and play. The caller still removes the argument.
+.globl hook_sound
+hook_sound:
+    push ebx
+    push esi
+    push edi
+    mov ebx, dword ptr [esp + 16]
+    test ebx, ebx
+    jz vm_play
+    mov eax, dword ptr [ebx + 4]
+    test eax, eax
+    jle vm_play
+    mov ecx, dword ptr [ebx + 0xc]
+    test ecx, ecx
+    jz vm_play
+    sub esp, 0x104
+    mov byte ptr [esp], 0
+    mov esi, esp
+    push 0x104
+    push esi
+    mov eax, dword ptr [ecx]
+    test eax, eax
+    jz vm_novt
+    call dword ptr [eax]
+    jmp vm_named
+vm_novt:
+    add esp, 8
+    xor eax, eax
+vm_named:
+    test eax, eax
+    jnz vm_use
+    mov eax, esi
+vm_use:
+    mov edi, eax
+    mov edx, 0x100
+vm_scan:
+    mov al, byte ptr [edi]
+    test al, al
+    jz vm_popbuf
+    dec edx
+    jz vm_popbuf
+    cmp al, 0x70
+    jne vm_step
+    cmp byte ptr [edi + 1], 0x6c
+    jne vm_step
+    cmp byte ptr [edi + 2], 0x61
+    jne vm_step
+    cmp byte ptr [edi + 3], 0x79
+    jne vm_step
+    cmp byte ptr [edi + 4], 0x65
+    jne vm_step
+    cmp byte ptr [edi + 5], 0x72
+    jne vm_step
+    mov al, byte ptr [edi + 6]
+    cmp al, 0x2f
+    je vm_voice
+    cmp al, 0x5c
+    jne vm_step
+vm_voice:
+    cmp byte ptr [edi + 7], 0x76
+    jne vm_step
+    cmp byte ptr [edi + 8], 0x6f
+    jne vm_step
+    cmp byte ptr [edi + 9], 0x69
+    jne vm_step
+    cmp byte ptr [edi + 10], 0x63
+    jne vm_step
+    cmp byte ptr [edi + 11], 0x65
+    jne vm_step
+    mov eax, dword ptr [ebx + 4]
+    push eax
+    call VOICE_OBJ
+    test eax, eax
+    jz vm_keep
+    mov esi, eax
+    lea_va eax, 0x106d33b8
+    mov eax, dword ptr [eax]
+    test eax, eax
+    jz vm_keep
+    mov ecx, esi
+    push dword ptr [esp]
+    call PLAYER_BLOCKED
+    cmp eax, 1
+    jne vm_keep
+    add esp, 4
+    add esp, 0x104
+    pop edi
+    pop esi
+    pop ebx
+    ret
+vm_keep:
+    add esp, 4
+vm_popbuf:
+    add esp, 0x104
+vm_play:
+    pop edi
+    pop esi
+    pop ebx
+    push ebp
+    mov ebp, esp
+    mov ecx, 1
+    lea_va eax, snd_cont
+    jmp dword ptr [eax]
+vm_step:
+    inc edi
+    jmp vm_scan
+
+# Patch engine S_StartSound once. snd_ok stays 0 when engine.dll is not
+# loaded yet, so a later menu paint tries again. A prologue that is not
+# the expected eight bytes is left alone.
+vm_install:
+    push ebx
+    push esi
+    push edi
+    push ebp
+    call base
+    mov ebx, eax
+    cmp byte ptr [ebx + snd_ok - vars], 0
+    jne vm_iret
+    sub esp, 8
+    lea eax, [esp]
+    push eax
+    lea_va eax, s_engw
+    push eax
+    push 2
+    call_iat IAT_GETMOD
+    test eax, eax
+    jz vm_ipop
+    mov esi, dword ptr [esp]
+    test esi, esi
+    jz vm_ipop
+    add esi, 0x2f870
+    cmp dword ptr [esi], 0xB9EC8B55
+    jne vm_ibad
+    cmp dword ptr [esi + 4], 1
+    jne vm_ibad
+    lea_va edi, s_k32
+    push 0
+    push 0
+    push edi
+    call_iat IAT_LOADLIB
+    test eax, eax
+    jz vm_ipop
+    mov ebp, eax
+    lea_va edi, s_vprot
+    push edi
+    push ebp
+    call_iat IAT_GETPROC
+    test eax, eax
+    jz vm_ipop
+    mov edi, eax
+    lea eax, [esp + 4]
+    push eax
+    push 0x40
+    push 8
+    push esi
+    call edi
+    test eax, eax
+    jz vm_ipop
+    call vm_here
+vm_here:
+    pop eax
+    add eax, hook_sound - vm_here
+    mov ecx, esi
+    add ecx, 5
+    sub eax, ecx
+    lea ecx, [esi + 8]
+    mov dword ptr [ebx + snd_cont - vars], ecx
+    mov byte ptr [esi], 0xe9
+    mov dword ptr [esi + 1], eax
+    mov word ptr [esi + 5], 0x9090
+    mov byte ptr [esi + 7], 0x90
+    lea_va eax, s_flush
+    push eax
+    push ebp
+    call_iat IAT_GETPROC
+    test eax, eax
+    jz vm_iflush
+    push 8
+    push esi
+    push -1
+    call eax
+vm_iflush:
+    push dword ptr [esp + 4]
+    push 8
+    push esi
+    call edi
+    mov byte ptr [ebx + snd_ok - vars], 1
+    jmp vm_ipop
+vm_ibad:
+    mov byte ptr [ebx + snd_ok - vars], 2
+vm_ipop:
+    add esp, 8
+vm_iret:
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
 .include "caption.s"
 
 .section .data
@@ -7995,7 +8212,15 @@ fav_gap: .long 0x3f800000
 # One status write per launch, then update:// may check again.
 upd_boot: .byte 0
 upd_busy: .byte 0
+# 0 retry, 1 engine sound start is hooked, 2 the prologue did not match.
+snd_ok: .byte 0
+.balign 4
+snd_cont: .long 0
 s_update: .asciz "update://"
+s_vprot: .asciz "VirtualProtect"
+s_flush: .asciz "FlushInstructionCache"
+s_engw:
+    .word 0x65, 0x6e, 0x67, 0x69, 0x6e, 0x65, 0x2e, 0x64, 0x6c, 0x6c, 0
 s_restart: .asciz "restart://"
 s_k32: .asciz "kernel32.dll"
 s_thread: .asciz "CreateThread"

@@ -4,11 +4,11 @@
 Caption command copies are bounded in this same cave.
 
 - Original sha256 `10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80`
-- Patched sha256 `ca2364de91fed1637f3cae06df3b8789435a800ccf7e05d205f56236b97a8f7b`
-- Original size `7747528` patched size `7965184`
-- Code section `.sbc` VA `0x108a3000` file `0x760e00` bytes `45644`
-- Data section `.sbd` VA `0x108b3000` file `0x76c200` bytes `182112`
-- SizeOfImage `0x8e0000` checksum `0x79d5cf`
+- Patched sha256 `bf17dd981fcc437e065618c591af5058c17761bdd8da717ed39423d8651e7775`
+- Original size `7747528` patched size `7965696`
+- Code section `.sbc` VA `0x108a3000` file `0x760e00` bytes `46284`
+- Data section `.sbd` VA `0x108b3000` file `0x76c400` bytes `182176`
+- SizeOfImage `0x8e0000` checksum `0x79deca`
 - Authenticode directory cleared. The original signature cannot cover a patched image.
 
 Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with `90`.
@@ -106,39 +106,42 @@ Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with
 - `0x10240350` ping reply updates the saved row -> hook_ping 0x108a4090
   - original `558bec5156`
   - patched `e93b3d6600`
-- `0x101416f0` bound caption splitter -> cc_split 0x108a80f9
+- `0x101416f0` bound caption splitter -> cc_split 0x108a836f
   - original `558bec538b5d08`
-  - patched `e9046a76009090`
-- `0x1013e258` bound len cmd -> cc_store_hi 0x108a80d6
+  - patched `e97a6c76009090`
+- `0x1013e258` bound len cmd -> cc_store_hi 0x108a834c
   - original `66890e83c602`
-  - patched `e8799e760090`
-- `0x1013e28c` bound len args -> cc_store_lo 0x108a80e6
+  - patched `e8efa0760090`
+- `0x1013e28c` bound len args -> cc_store_lo 0x108a835c
   - original `66890a83c202`
-  - patched `e8559e760090`
-- `0x1013e408` bound norepeat cmd -> cc_store_hi 0x108a80d6
+  - patched `e8cba0760090`
+- `0x1013e408` bound norepeat cmd -> cc_store_hi 0x108a834c
   - original `66890e83c602`
-  - patched `e8c99c760090`
-- `0x1013e43c` bound norepeat args -> cc_store_lo 0x108a80e6
+  - patched `e83f9f760090`
+- `0x1013e43c` bound norepeat args -> cc_store_lo 0x108a835c
   - original `66890a83c202`
-  - patched `e8a59c760090`
-- `0x10141871` bound name cmd -> cc_store_hi 0x108a80d6
+  - patched `e81b9f760090`
+- `0x10141871` bound name cmd -> cc_store_hi 0x108a834c
   - original `66890e83c602`
-  - patched `e86068760090`
+  - patched `e8d66a760090`
 - `0x10226c21` menu stats read steam -> hook_menu 0x108a7e96
   - original `80beb1010000000f84b402000080beb0010000000f85a7020000a1f06164108d55e457528b48048b01ff50088d45e4b9e865731050e8253305008bf8c686b00100000185ff0f8475020000`
   - patched `e97012680090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090`
-- `0x1020a67d` menu version includes the patch -> hook_version 0x108a7f3b
+- `0x1020a67d` menu version includes the patch -> hook_version 0x108a7f40
   - original `8b0d58bd7510`
-  - patched `e9b9d8690090`
+  - patched `e9bed8690090`
 - `0x10232790` menu favorite link -> hook_url 0x108a7753
   - original `558bec81ec0c010000`
   - patched `e9be4f670090909090`
-- `0x10201850` pvp playlist max 48 -> hook_maxplayers 0x108a7f85
+- `0x10201850` pvp playlist max 48 -> hook_maxplayers 0x108a7f8a
   - original `8b899c02000085c975048d4131c36a31681cb45610e816fd1d00c3`
-  - patched `e930676a0090909090909090909090909090909090909090909090`
-- `0x101382e0` muted player chat -> hook_chat 0x108a8082
+  - patched `e935676a0090909090909090909090909090909090909090909090`
+- `0x101382e0` muted player chat -> hook_chat 0x108a8087
   - original `558becb8e0100000`
-  - patched `e99dfd7600909090`
+  - patched `e9a2fd7600909090`
+- `0x100e29f0` install muted voice sounds -> hook_cl_init 0x108a80db
+  - original `558bece85854ffff`
+  - patched `e9e6567c00909090`
 - `0x1027bcfe` steam upload ignores sv_cheats
   - original `7415`
   - patched `eb15`
