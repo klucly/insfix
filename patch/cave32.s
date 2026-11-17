@@ -7782,18 +7782,6 @@ qm_go:
     mov eax, 0x10e0
     jmp 0x101382e8
 
-# Client startup. engine.dll is already loaded, because it loaded this
-# DLL. Install the sound hook once, then replay the stolen prologue.
-.globl hook_cl_init
-hook_cl_init:
-    push ecx
-    call vm_install
-    pop ecx
-    push ebp
-    mov ebp, esp
-    call 0x100d7e50
-    jmp 0x100e29f8
-
 # engine S_StartSound(params). params+4 is the entity and params+0xc is
 # the sound object. A locally muted player's spoken line (the path
 # contains "player/voice", which is the radio command and the short
@@ -7905,9 +7893,25 @@ vm_step:
     inc edi
     jmp vm_scan
 
-# Patch engine S_StartSound once. snd_ok stays 0 when engine.dll is not
-# loaded yet, so a later menu paint tries again. A prologue that is not
-# the expected eight bytes is left alone.
+# edx = protection. esi = any address in the page. eax = 0, or -errno.
+# ebx is preserved. This is the Linux i386 mprotect syscall. Proton's
+# VirtualProtect enters NtProtectVirtualMemory, writes the engine header
+# under kernel write watches, and raises instead of returning.
+vm_prot:
+    push ebx
+    mov eax, esi
+    and eax, 0xfffff000
+    mov ebx, eax
+    mov ecx, 0x1000
+    mov eax, 125
+    int 0x80
+    pop ebx
+    ret
+
+# Patch engine S_StartSound once, from the main-menu paint. snd_ok stays
+# 0 when engine.dll is not loaded yet, so the next paint tries again. A
+# prologue that is not the expected eight bytes is left alone. A failed
+# mprotect is recorded and not retried, so the menu still paints.
 vm_install:
     push ebx
     push esi
@@ -7942,21 +7946,13 @@ vm_install:
     test eax, eax
     jz vm_ipop
     mov ebp, eax
-    lea_va edi, s_vprot
-    push edi
-    push ebp
-    call_iat IAT_GETPROC
+    mov edx, 7
+    call vm_prot
     test eax, eax
-    jz vm_ipop
-    mov edi, eax
-    lea eax, [esp + 4]
-    push eax
-    push 0x40
-    push 8
-    push esi
-    call edi
-    test eax, eax
-    jz vm_ipop
+    jz vm_opened
+    mov dword ptr [ebx + snd_cont - vars], eax
+    jmp vm_ibad
+vm_opened:
     call vm_here
 vm_here:
     pop eax
@@ -7981,10 +7977,8 @@ vm_here:
     push -1
     call eax
 vm_iflush:
-    push dword ptr [esp + 4]
-    push 8
-    push esi
-    call edi
+    mov edx, 5
+    call vm_prot
     mov byte ptr [ebx + snd_ok - vars], 1
     jmp vm_ipop
 vm_ibad:
@@ -8212,12 +8206,12 @@ fav_gap: .long 0x3f800000
 # One status write per launch, then update:// may check again.
 upd_boot: .byte 0
 upd_busy: .byte 0
-# 0 retry, 1 engine sound start is hooked, 2 the prologue did not match.
+# 0 retry, 1 engine sound start is hooked, 2 prologue mismatch or mprotect failed.
 snd_ok: .byte 0
 .balign 4
+# Continuation when snd_ok is 1. Negative errno when mprotect failed.
 snd_cont: .long 0
 s_update: .asciz "update://"
-s_vprot: .asciz "VirtualProtect"
 s_flush: .asciz "FlushInstructionCache"
 s_engw:
     .word 0x65, 0x6e, 0x67, 0x69, 0x6e, 0x65, 0x2e, 0x64, 0x6c, 0x6c, 0
