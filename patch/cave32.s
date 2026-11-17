@@ -83,6 +83,10 @@
 .equ F_PF1, 32
 .equ F_PF2, 64
 .equ KV_INT, 0x103e1580
+# CVoiceStatus getter and the local scoreboard mute query. Both are thiscall
+# except the getter, which takes no arguments and returns the object.
+.equ VOICE_OBJ, 0x101e5f20
+.equ PLAYER_BLOCKED, 0x101e63c0
 .equ GETSTR, 0x103e16e0
 .equ FINDKEY, 0x103e0e90
 .equ ESIZE, 252
@@ -7730,6 +7734,52 @@ zf_done:
     pop esi
     pop ebx
     ret
+
+# cdecl ChatPrintf(this, player, filter, fmt, ...). The scoreboard mute is
+# the voice ban list. Say, team say, and a radio line such as "area hostile"
+# all arrive here with the sender in the second argument. Index 0 is a
+# server line and is left alone. A dropped line returns without printing.
+# The caller still removes the arguments.
+.globl hook_chat
+hook_chat:
+    mov eax, [esp + 8]
+    test eax, eax
+    jle qm_go
+    push ecx
+    push ebx
+    push esi
+    push edi
+    push eax
+    call VOICE_OBJ
+    test eax, eax
+    jz qm_keep
+    mov esi, eax
+    lea_va eax, 0x106d33b8
+    mov eax, [eax]
+    test eax, eax
+    jz qm_keep
+    mov ecx, esi
+    push dword ptr [esp]
+    call PLAYER_BLOCKED
+    cmp eax, 1
+    jne qm_keep
+    add esp, 4
+    pop edi
+    pop esi
+    pop ebx
+    pop ecx
+    ret
+qm_keep:
+    add esp, 4
+    pop edi
+    pop esi
+    pop ebx
+    pop ecx
+qm_go:
+    push ebp
+    mov ebp, esp
+    mov eax, 0x10e0
+    jmp 0x101382e8
 
 .include "caption.s"
 

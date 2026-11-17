@@ -121,6 +121,18 @@ SITES = [
         27,
         "hook_maxplayers",
     ),
+    # ChatPrintf. Say, team say, and voice-command lines (the "area hostile"
+    # subtitle) pass the sender as the second argument. A locally muted
+    # sender returns before the line is built. The eight bytes are the
+    # prologue through mov eax, 0x10e0. No relocation sits under them.
+    (
+        "muted player chat",
+        0x101382E0,
+        "558becb8e0100000",
+        "jmp",
+        8,
+        "hook_chat",
+    ),
 ]
 
 # In-place bytes. These are not jumps into the cave.
