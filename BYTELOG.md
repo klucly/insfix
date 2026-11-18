@@ -4,11 +4,11 @@
 Caption command copies are bounded in this same cave.
 
 - Original sha256 `10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80`
-- Patched sha256 `8c8ad2467d9d88b0a11cc38aef3f584942a4e30affb7fc08e51866cd4b285e81`
+- Patched sha256 `09a96120d00c6adec4fb88e39a1574575332e88167a335b81f2dc0e6b1feae61`
 - Original size `7747528` patched size `7967744`
 - Code section `.sbc` VA `0x108a3000` file `0x760e00` bytes `48396`
 - Data section `.sbd` VA `0x108b3000` file `0x76cc00` bytes `182160`
-- SizeOfImage `0x8e0000` checksum `0x7a7119`
+- SizeOfImage `0x8e0000` checksum `0x7a741b`
 - Authenticode directory cleared. The original signature cannot cover a patched image.
 
 Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with `90`.
