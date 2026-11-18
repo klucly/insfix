@@ -4,8 +4,8 @@
    Plain HTTP stays on for those servers. HTTPS is only for GitHub. */
 #ifndef UPD_EMBED_H
 #define UPD_EMBED_H
-#define UPD_VERSION 12
-#define UPD_LABEL "1.0.11 alpha"
+#define UPD_VERSION 13
+#define UPD_LABEL "1.0.12 alpha"
 #define UPD_GITHUB_MANIFEST "https://github.com/klucly/insfix/releases/latest/download/manifest.json"
 #define UPD_GITHUB_SIG "https://github.com/klucly/insfix/releases/latest/download/manifest.json.minisig"
 #define UPD_MANIFEST_URL "http://127.0.0.1:8765/manifest.json"
