@@ -228,7 +228,7 @@ static int w_fetch(void *ctx, const char *url, unsigned char *dst, unsigned cap,
     void *con = 0;
     void *req = 0;
     int i;
-    static const char agent_a[] = "ins-patch";
+    static const char agent_a[] = "insfix";
     static const char verb_a[] = "GET";
     if (split_url(url, host, 128, &port, path, 200) != 0) return -1;
     for (i = 0; agent_a[i]; i++) agent[i] = (unsigned char)agent_a[i];

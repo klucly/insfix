@@ -1,4 +1,4 @@
-# Insurgency 2014 server list fix
+# Insurgency fix
 
 The Play menu asks Steam for a server list every time the playlist changes. Steam now allows only a few of those requests, so the list goes empty before a server can be picked. This drop-in is the 32-bit `client.dll` plus one loose playlist file. After that, opening the browser sends one request. Changing playlist filters that list on your machine.
 

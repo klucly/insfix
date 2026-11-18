@@ -53,11 +53,11 @@ def _require_this_build(version, label, dll):
         raise SystemExit(
             "patch/upd_embed.h does not match update/VERSION. Rebuild before publishing."
         )
-    if '.asciz " patch %s"' % label not in inc:
+    if '.asciz " insfix %s"' % label not in inc:
         raise SystemExit(
             "patch/upd_label.inc does not match update/VERSION. Rebuild before publishing."
         )
-    if (" patch " + label).encode() not in dll.read_bytes():
+    if (" insfix " + label).encode() not in dll.read_bytes():
         raise SystemExit(
             "client.dll does not contain this version. "
             "Rebuild it after changing update/VERSION, then publish."

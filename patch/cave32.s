@@ -7600,7 +7600,7 @@ menu_wait:
 # Main-menu version label. Both paths meet with the ANSI text in the
 # 64-byte buffer at [ebp-0x60]: PatchVersion, then " CL%i" when
 # cl_mychangelist is set. The " CL%i" scratch is only 12 bytes, so the
-# patch tag is appended here, before that buffer is localized into
+# insfix tag is appended here, before that buffer is localized into
 # LblVersion. A full buffer keeps its existing text and a trailing NUL.
 .globl hook_version
 hook_version:
