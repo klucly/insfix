@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Publish the current build to update/public.
+"""Write a signed manifest for one update source.
 
-Reads update/VERSION. Line 1 is the integer baked into the client.
-Line 2 is the label the menu shows after that client starts.
-Build the client after editing VERSION, then run this. Publishing refuses
-a client.dll that does not contain this version's label. The zip is the
-client that was just built. When testing an update, do not copy that dll
-over the installed one. The installed copy has to see the higher version
-and replace itself.
+    python3 update/publish.py            public server
+    python3 update/publish.py dev        dev server
+    python3 update/publish.py github     files for a GitHub release
+
+update/pipeline.py builds the client and then calls this. The zip ships
+insurgency/html/news_home.html unchanged. Announcement text is not
+written here.
 
 TEMPORARY TEST KEY. The signature uses update/keys/patch.key.
 """
@@ -64,8 +64,17 @@ def _require_this_build(version, label, dll):
         )
 
 
-def main():
-    dev = len(sys.argv) > 1 and sys.argv[1] == "dev"
+def target_dest(target):
+    if target == "dev":
+        return common.UPDATE / "dev", common.DEV_BASE
+    if target == "public":
+        return common.PUBLIC, common.PUBLIC_BASE
+    if target == "github":
+        return common.UPDATE / "github", common.GITHUB_RELEASE_BASE
+    raise SystemExit("usage: python3 update/publish.py [public|dev|github]")
+
+
+def publish_target(target):
     version, label = common.read_version()
     common.load_key()
     dll = common.ROOT / "insurgency" / "bin" / "client.dll"
@@ -73,10 +82,12 @@ def main():
     if not dll.exists() or not html.exists():
         raise SystemExit("build the client and the page before publishing")
     _require_this_build(version, label, dll)
-    out_dir = common.UPDATE / "dev" if dev else common.PUBLIC
-    base = common.DEV_BASE if dev else common.PUBLIC_BASE
+    out_dir, base = target_dest(target)
     out_dir.mkdir(parents=True, exist_ok=True)
     zip_name = f"{version}.zip"
+    zip_url = f"{base}/{zip_name}"
+    if len(zip_url) >= 180:
+        raise SystemExit("zip URL does not fit in the client manifest")
     zip_path = out_dir / zip_name
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
         zf.write(dll, "bin/client.dll")
@@ -84,14 +95,25 @@ def main():
     blob = zip_path.read_bytes()
     _check_stored(blob)
     digest = hashlib.sha256(blob).hexdigest()
-    url = f"{base}/{zip_name}"
-    manifest = common.canonical_manifest(version, label, len(blob), digest, url)
+    manifest = common.canonical_manifest(version, label, len(blob), digest, zip_url)
     sig = common.sign_bytes(manifest, legacy=True, trusted=f"version:{version}")
     (out_dir / "manifest.json").write_bytes(manifest)
     (out_dir / "manifest.json.minisig").write_bytes(sig)
-    print(f"published version {version} ({label})")
+    print(f"published version {version} ({label}) to {target}")
     print(f"zip {zip_path} {len(blob)} bytes")
     print(base + "/manifest.json")
+    return {
+        "version": version,
+        "label": label,
+        "out_dir": out_dir,
+        "zip_name": zip_name,
+        "zip_path": zip_path,
+    }
+
+
+def main():
+    target = sys.argv[1] if len(sys.argv) > 1 else "public"
+    publish_target(target)
 
 
 if __name__ == "__main__":

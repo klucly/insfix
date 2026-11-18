@@ -12,6 +12,7 @@ pristine/insurgency/bin/server.dll
 insurgency-2014-patch.zip
 update/public/*.zip
 update/dev/
+update/github/
 
 __pycache__/
 *.pyc

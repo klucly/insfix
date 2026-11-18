@@ -25,12 +25,10 @@ DEV_BASE = "http://127.0.0.1:8767"
 DEV_UDP = 8766
 MANIFEST_URL = PUBLIC_BASE + "/manifest.json"
 SIG_URL = PUBLIC_BASE + "/manifest.json.minisig"
-GITHUB_MANIFEST = (
-    "https://github.com/klucly/insfix/releases/latest/download/manifest.json"
-)
-GITHUB_SIG = (
-    "https://github.com/klucly/insfix/releases/latest/download/manifest.json.minisig"
-)
+GITHUB_RELEASE_BASE = "https://github.com/klucly/insfix/releases/latest/download"
+GITHUB_MANIFEST = GITHUB_RELEASE_BASE + "/manifest.json"
+GITHUB_SIG = GITHUB_RELEASE_BASE + "/manifest.json.minisig"
+GITHUB_REPO = "klucly/insfix"
 UNTRUSTED = "TEMPORARY TEST KEY. Replace before any real release."
 
 KEY_COMMENT = "untrusted comment: " + UNTRUSTED + "\n"
@@ -108,9 +106,29 @@ def load_key():
     return seed, keynum, pk
 
 
+def manifest_url_ok(url):
+    """Match the client. Plain http is a local server. https is GitHub only."""
+    if "\\" in url or " " in url or '"' in url:
+        return False
+    if url.startswith("http://"):
+        rest = url[len("http://"):]
+        return bool(rest) and not rest.startswith("/")
+    if not url.startswith("https://"):
+        return False
+    rest = url[len("https://"):]
+    slash = rest.find("/")
+    if slash <= 0:
+        return False
+    hostport = rest[:slash]
+    if "@" in hostport:
+        return False
+    host = hostport.split(":", 1)[0].lower()
+    return host == "github.com" or host.endswith(".githubusercontent.com")
+
+
 def canonical_manifest(version, label, size, sha_hex, url):
-    if not url.startswith("http://") or "https://" in url:
-        raise SystemExit("test manifest URLs are plain http")
+    if not manifest_url_ok(url):
+        raise SystemExit("manifest zip URL is not one the client will fetch")
     text = (
         '{"version":%d,"label":"%s","size":%d,"sha256":"%s","url":"%s"}\n'
         % (version, label, size, sha_hex, url)

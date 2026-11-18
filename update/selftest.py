@@ -126,7 +126,30 @@ def boot(game, www, state, rc, label=None):
     print(proc.stdout.strip())
 
 
+def check_publish_plan():
+    sys.path.insert(0, str(common.UPDATE))
+    import pipeline
+    if pipeline.targets_for("dev") != ["dev"]:
+        raise SystemExit("dev pipeline targets drifted")
+    if pipeline.targets_for("all") != ["dev", "public", "github"]:
+        raise SystemExit("all pipeline targets drifted")
+    try:
+        pipeline.targets_for("public")
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit("pipeline accepted an unknown mode")
+    url = common.GITHUB_RELEASE_BASE + "/1.zip"
+    common.canonical_manifest(1, "t", 1, "ab" * 32, url)
+    try:
+        common.canonical_manifest(1, "t", 1, "ab" * 32, "https://127.0.0.1/x.zip")
+    except SystemExit:
+        return
+    raise SystemExit("https loopback was accepted as a zip URL")
+
+
 def main():
+    check_publish_plan()
     compile_test()
     proc = subprocess.run([str(BIN), "units"], text=True, capture_output=True)
     sys.stdout.write(proc.stdout)
