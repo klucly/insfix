@@ -1,9 +1,9 @@
 /* Win32 side of the update check. The cave passes kernel32 import
    addresses already fixed up by the loader. MoveFileExW and WinHTTP are
    resolved here, so the DLL does not grow new imports.
-   TEMPORARY: requests are plain HTTP. A real release sets
-   WINHTTP_FLAG_SECURE (0x00800000) on WinHttpOpenRequest and changes the
-   baked URL. Do not point the test key at a public host. */
+   TEMPORARY: the public and dev servers are plain HTTP. GitHub is HTTPS
+   (WINHTTP_FLAG_SECURE 0x00800000) and may redirect. HTTP redirects stay
+   off. Do not point the test key at a host you do not control. */
 
 #include "upd.h"
 
@@ -71,6 +71,8 @@ struct win_ctx {
     pfn_HttpTimeouts http_time;
     pfn_HttpOption http_opt;
     pfn_HttpHeaders http_hdr;
+    pfn_LoadLibraryExA load;
+    pfn_GetProcAddress proc;
 };
 
 enum {
@@ -162,16 +164,24 @@ static int w_exists(void *ctx, const unsigned short *path) {
 }
 
 static int split_url(const char *url, unsigned short *host, unsigned hostcap, unsigned *port,
-                     unsigned short *path, unsigned pathcap) {
+                     unsigned short *path, unsigned pathcap, int *secure) {
     const char *p;
     const char *slash;
     const char *colon;
     unsigned i;
     unsigned prt = 80;
-    if (url[0] != 'h' || url[1] != 't' || url[2] != 't' || url[3] != 'p' ||
-        url[4] != ':' || url[5] != '/' || url[6] != '/')
+    *secure = 0;
+    if (url[0] == 'h' && url[1] == 't' && url[2] == 't' && url[3] == 'p' &&
+        url[4] == 's' && url[5] == ':' && url[6] == '/' && url[7] == '/') {
+        *secure = 1;
+        prt = 443;
+        p = url + 8;
+    } else if (url[0] == 'h' && url[1] == 't' && url[2] == 't' && url[3] == 'p' &&
+               url[4] == ':' && url[5] == '/' && url[6] == '/') {
+        p = url + 7;
+    } else {
         return -1;
-    p = url + 7;
+    }
     slash = p;
     while (*slash && *slash != '/') slash++;
     if (*slash != '/') return -1;
@@ -221,6 +231,8 @@ static int w_fetch(void *ctx, const char *url, unsigned char *dst, unsigned cap,
     unsigned port = 0;
     unsigned got = 0;
     unsigned disable = 2; /* WINHTTP_DISABLE_REDIRECTS */
+    unsigned flags = 0;
+    int secure = 0;
     unsigned status = 0;
     unsigned slen = sizeof status;
     unsigned idx = 0;
@@ -230,7 +242,8 @@ static int w_fetch(void *ctx, const char *url, unsigned char *dst, unsigned cap,
     int i;
     static const char agent_a[] = "insfix";
     static const char verb_a[] = "GET";
-    if (split_url(url, host, 128, &port, path, 200) != 0) return -1;
+    if (split_url(url, host, 128, &port, path, 200, &secure) != 0) return -1;
+    if (secure) flags = 0x00800000u; /* WINHTTP_FLAG_SECURE */
     for (i = 0; agent_a[i]; i++) agent[i] = (unsigned char)agent_a[i];
     agent[i] = 0;
     for (i = 0; verb_a[i]; i++) verb[i] = (unsigned char)verb_a[i];
@@ -241,11 +254,12 @@ static int w_fetch(void *ctx, const char *url, unsigned char *dst, unsigned cap,
     w->http_time(ses, 5000, 5000, 15000, 15000);
     con = w->http_connect(ses, host, (unsigned short)port, 0);
     if (!con) goto fail;
-    req = w->http_req(con, verb, path, 0, 0, 0, 0);
+    req = w->http_req(con, verb, path, 0, 0, 0, flags);
     if (!req) goto fail;
     w->http_time(req, 5000, 5000, 15000, 15000);
-    /* Option 63 is WINHTTP_OPTION_DISABLE_FEATURE. */
-    w->http_opt(req, 63, &disable, sizeof disable);
+    /* Option 63 is WINHTTP_OPTION_DISABLE_FEATURE. HTTP stays put.
+       GitHub release downloads redirect, so HTTPS is allowed to follow. */
+    if (!secure) w->http_opt(req, 63, &disable, sizeof disable);
     if (!w->http_send(req, 0, 0, 0, 0, 0, 0)) goto fail;
     if (!w->http_recv(req, 0)) goto fail;
     /* 19 is WINHTTP_QUERY_STATUS_CODE. 0x20000000 asks for a number. */
@@ -293,6 +307,94 @@ static int load_http(struct win_ctx *ctx, pfn_LoadLibraryExA load, pfn_GetProcAd
     return 0;
 }
 
+typedef int (__attribute__((stdcall)) *pfn_wsa_start)(unsigned short, void *);
+typedef int (__attribute__((stdcall)) *pfn_wsa_cleanup)(void);
+typedef unsigned (__attribute__((stdcall)) *pfn_ws_socket)(int, int, int);
+typedef int (__attribute__((stdcall)) *pfn_ws_close)(unsigned);
+typedef int (__attribute__((stdcall)) *pfn_ws_setopt)(unsigned, int, int, const void *, int);
+typedef int (__attribute__((stdcall)) *pfn_ws_bind)(unsigned, const void *, int);
+typedef int (__attribute__((stdcall)) *pfn_ws_sendto)(unsigned, const char *, int, int, const void *, int);
+typedef int (__attribute__((stdcall)) *pfn_ws_recvfrom)(unsigned, char *, int, int, void *, int *);
+
+/* Ask the LAN for one dev server. 0 writes http://host:port into url. */
+static int w_discover(void *ctx, char *url, unsigned cap) {
+    struct win_ctx *w = (struct win_ctx *)ctx;
+    unsigned char wsa[512];
+    unsigned char local[16];
+    unsigned char dest[16];
+    char buf[180];
+    void *ws;
+    pfn_wsa_start start;
+    pfn_wsa_cleanup cleanup;
+    pfn_ws_socket open_sock;
+    pfn_ws_close close_sock;
+    pfn_ws_setopt set_opt;
+    pfn_ws_bind bind_sock;
+    pfn_ws_sendto send_to;
+    pfn_ws_recvfrom recv_from;
+    unsigned sock = 0xffffffffu;
+    unsigned timeout = 400;
+    unsigned on = 1;
+    int fromlen = 16;
+    int n;
+    int started = 0;
+    unsigned i;
+    unsigned o;
+    if (!w || !w->load || !w->proc || !url || cap < 16) return 1;
+    ws = w->load("ws2_32.dll", 0, 0);
+    if (!ws) return 1;
+    start = (pfn_wsa_start)w->proc(ws, "WSAStartup");
+    cleanup = (pfn_wsa_cleanup)w->proc(ws, "WSACleanup");
+    open_sock = (pfn_ws_socket)w->proc(ws, "socket");
+    close_sock = (pfn_ws_close)w->proc(ws, "closesocket");
+    set_opt = (pfn_ws_setopt)w->proc(ws, "setsockopt");
+    bind_sock = (pfn_ws_bind)w->proc(ws, "bind");
+    send_to = (pfn_ws_sendto)w->proc(ws, "sendto");
+    recv_from = (pfn_ws_recvfrom)w->proc(ws, "recvfrom");
+    if (!start || !cleanup || !open_sock || !close_sock || !set_opt || !bind_sock ||
+        !send_to || !recv_from)
+        return 1;
+    for (i = 0; i < sizeof wsa; i++) wsa[i] = 0;
+    if (start(0x0202, wsa) != 0) return 1;
+    started = 1;
+    sock = open_sock(2, 2, 17);
+    if (sock == 0xffffffffu) goto done;
+    if (set_opt(sock, 0xffff, 0x0020, &on, 4) != 0) goto done;
+    if (set_opt(sock, 0xffff, 0x1006, &timeout, 4) != 0) goto done;
+    for (i = 0; i < 16; i++) local[i] = 0;
+    local[0] = 2;
+    if (bind_sock(sock, local, 16) != 0) goto done;
+    for (i = 0; i < 16; i++) dest[i] = 0;
+    dest[0] = 2;
+    dest[2] = 0x22;
+    dest[3] = 0x3e; /* port 8766 */
+    dest[4] = 255;
+    dest[5] = 255;
+    dest[6] = 255;
+    dest[7] = 255;
+    if (send_to(sock, "INSFIX?", 7, 0, dest, 16) != 7) goto done;
+    n = recv_from(sock, buf, (int)sizeof buf - 1, 0, dest, &fromlen);
+    if (n < 14) goto done;
+    buf[n] = 0;
+    for (i = 0; i < 14; i++) {
+        if (buf[i] != "INSFIX http://"[i]) goto done;
+    }
+    o = 0;
+    for (i = 7; buf[i] && buf[i] > 0x20 && buf[i] < 0x7f; i++) {
+        if (o + 1 >= cap) goto done;
+        url[o++] = buf[i];
+    }
+    url[o] = 0;
+    if (o < 12) goto done;
+    close_sock(sock);
+    cleanup();
+    return 0;
+done:
+    if (sock != 0xffffffffu) close_sock(sock);
+    if (started) cleanup();
+    return 1;
+}
+
 int upd_go(struct upd_imp *imp, int mode) {
     struct win_ctx ctx;
     struct upd_host host;
@@ -334,7 +436,10 @@ int upd_go(struct upd_imp *imp, int mode) {
 
     host.alloc = w_alloc;
     host.release = w_release;
+    ctx.load = load;
+    ctx.proc = proc;
     host.fetch = w_fetch;
+    host.discover = w_discover;
     host.write_file = w_write;
     host.move_file = w_move;
     host.delete_file = w_delete;

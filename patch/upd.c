@@ -2,9 +2,10 @@
    TEMPORARY TEST KEY. The public key and the manifest URL are generated
    into upd_embed.h from update/keys. Replace that key before any real
    release. The page never chooses the download. This code asks only for
-   the baked manifest, checks the signature, then uses the URL inside it.
-   Plain HTTP is for the local test server. HTTPS is a later change in
-   upd_win.c (WINHTTP_FLAG_SECURE), not a change to the page. */
+   the baked sources, checks the signature, then uses the URL inside it.
+   A dev flag file is tried first, then the GitHub release, then the
+   public server. A source that does not verify is skipped. HTTPS is
+   accepted only for the GitHub host. The page never chooses a URL. */
 
 #include "upd.h"
 #include "upd_embed.h"
@@ -288,6 +289,8 @@ static int parse_u32(const char **pp, const char *end, unsigned *out) {
     return 0;
 }
 
+static int url_ok(const char *url);
+
 static int parse_manifest(const unsigned char *m, unsigned n, struct man_info *out) {
     const char *p;
     const char *end;
@@ -328,7 +331,6 @@ static int parse_manifest(const unsigned char *m, unsigned n, struct man_info *o
     p += 64;
     if (!has_prefix((const unsigned char *)p, (unsigned)(end - p), "\",\"url\":\"")) return -1;
     p += lit_len("\",\"url\":\"");
-    if (!has_prefix((const unsigned char *)p, (unsigned)(end - p), "http://")) return -1;
     i = 0;
     while (p < end && *p != '"') {
         unsigned char c = (unsigned char)*p;
@@ -338,7 +340,7 @@ static int parse_manifest(const unsigned char *m, unsigned n, struct man_info *o
         p++;
     }
     out->url[i] = 0;
-    if (i < lit_len("http://") + 1 || p >= end || *p != '"') return -1;
+    if (!url_ok(out->url) || p >= end || *p != '"') return -1;
     p++;
     if (p >= end || *p != '}') return -1;
     p++;
@@ -488,17 +490,135 @@ int upd_parent_game(unsigned short *dst, unsigned cap, const unsigned short *mod
     return 0;
 }
 
-/* 0 is a verified manifest. 1 is no answer. -1 is a bad signature or body. */
-static int load_manifest(const struct upd_host *host, struct scratch *sc, struct man_info *man) {
+static int host_eq(const char *b, const char *e, const char *lit) {
+    unsigned i = 0;
+    while (lit[i]) {
+        char c;
+        if (b + i >= e) return 0;
+        c = b[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != lit[i]) return 0;
+        i++;
+    }
+    return b + i == e;
+}
+
+static int host_ends(const char *b, const char *e, const char *suf) {
+    unsigned n = 0;
+    unsigned m;
+    const char *p;
+    while (suf[n]) n++;
+    if ((unsigned)(e - b) <= n) return 0;
+    p = e - n;
+    for (m = 0; m < n; m++) {
+        char c = p[m];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != suf[m]) return 0;
+    }
+    return 1;
+}
+
+/* http is the public server and the dev server. https is the GitHub
+   release only. Any other https host is rejected. */
+static int url_ok(const char *url) {
+    const char *h;
+    const char *slash;
+    const char *colon;
+    unsigned i;
+    if (url[0] == 'h' && url[1] == 't' && url[2] == 't' && url[3] == 'p' &&
+        url[4] == ':' && url[5] == '/' && url[6] == '/' && url[7] != 0 && url[7] != '/')
+        return 1;
+    if (!(url[0] == 'h' && url[1] == 't' && url[2] == 't' && url[3] == 'p' &&
+          url[4] == 's' && url[5] == ':' && url[6] == '/' && url[7] == '/'))
+        return 0;
+    h = url + 8;
+    slash = h;
+    while (*slash && *slash != '/') slash++;
+    if (*slash != '/') return 0;
+    colon = h;
+    while (colon < slash && *colon != ':') colon++;
+    if (colon == h) return 0;
+    for (i = 0; h + i < colon; i++) {
+        if (h[i] == '@') return 0;
+    }
+    if (host_eq(h, colon, "github.com")) return 1;
+    if (host_ends(h, colon, ".githubusercontent.com")) return 1;
+    return 0;
+}
+
+static int join_url(char *dst, unsigned cap, const char *base, const char *tail) {
+    unsigned i = 0;
+    unsigned j;
+    if (!base || !base[0] || !tail) return -1;
+    for (j = 0; base[j]; j++) {
+        if (i + 1 >= cap) return -1;
+        dst[i++] = base[j];
+    }
+    while (i && dst[i - 1] == '/') i--;
+    for (j = 0; tail[j]; j++) {
+        if (i + 1 >= cap) return -1;
+        dst[i++] = tail[j];
+    }
+    dst[i] = 0;
+    return 0;
+}
+
+static int http_base_ok(const char *s) {
+    unsigned i;
+    if (!(s[0] == 'h' && s[1] == 't' && s[2] == 't' && s[3] == 'p' &&
+          s[4] == ':' && s[5] == '/' && s[6] == '/'))
+        return 0;
+    for (i = 7; s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c >= 0x7f || c == '"' || c == '\\') return 0;
+    }
+    return i > 8;
+}
+
+/* 0 verified. 1 this source did not answer. -1 it answered badly. */
+static int try_source(const struct upd_host *host, struct scratch *sc, struct man_info *man,
+                      const char *man_url, const char *sig_url) {
     unsigned man_n = 0;
     unsigned sig_n = 0;
-    if (host->fetch(host->ctx, UPD_MANIFEST_URL, sc->man, MAN_CAP, &man_n) != 0 || man_n == 0)
-        return 1;
-    if (host->fetch(host->ctx, UPD_SIG_URL, sc->sig, SIG_CAP, &sig_n) != 0 || sig_n == 0)
-        return 1;
+    if (host->fetch(host->ctx, man_url, sc->man, MAN_CAP, &man_n) != 0 || man_n == 0) return 1;
+    if (host->fetch(host->ctx, sig_url, sc->sig, SIG_CAP, &sig_n) != 0 || sig_n == 0) return 1;
     if (verify_sig(sc, sc->man, man_n, sc->sig, sig_n) != 0) return -1;
     if (parse_manifest(sc->man, man_n, man) != 0) return -1;
     return 0;
+}
+
+static int dev_base(const struct upd_host *host, char *dst, unsigned cap) {
+    unsigned short path[PATH_CAP];
+    if (!host->discover) return -1;
+    if (path_join(path, host->game, "\\insfix.dev") != 0) return -1;
+    if (host->exists(host->ctx, path) != 1) return -1;
+    if (host->discover(host->ctx, dst, cap) != 0) return -1;
+    if (!http_base_ok(dst)) return -1;
+    return 0;
+}
+
+/* 0 is a verified manifest. 1 is no answer. -1 is a bad signature or body
+   from every source that answered. Dev, then GitHub, then the public server. */
+static int load_manifest(const struct upd_host *host, struct scratch *sc, struct man_info *man) {
+    char base[180];
+    char man_url[220];
+    char sig_url[220];
+    int saw_bad = 0;
+    int r;
+    if (dev_base(host, base, sizeof base) == 0 &&
+        join_url(man_url, sizeof man_url, base, "/manifest.json") == 0 &&
+        join_url(sig_url, sizeof sig_url, base, "/manifest.json.minisig") == 0) {
+        r = try_source(host, sc, man, man_url, sig_url);
+        if (r == 0) return 0;
+        if (r < 0) saw_bad = 1;
+    }
+    r = try_source(host, sc, man, UPD_GITHUB_MANIFEST, UPD_GITHUB_SIG);
+    if (r == 0) return 0;
+    if (r < 0) saw_bad = 1;
+    r = try_source(host, sc, man, UPD_MANIFEST_URL, UPD_SIG_URL);
+    if (r == 0) return 0;
+    if (r < 0) saw_bad = 1;
+    return saw_bad ? -1 : 1;
 }
 
 int upd_run(const struct upd_host *host, int full) {

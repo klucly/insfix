@@ -186,13 +186,42 @@ static void f_release(void *ctx, void *p) {
     free(p);
 }
 
+static int url_is_meta(const char *url) {
+    size_t n = strlen(url);
+    const char *man = "manifest.json";
+    const char *sig = "manifest.json.minisig";
+    size_t a = strlen(man);
+    size_t b = strlen(sig);
+    if (n >= b && strcmp(url + n - b, sig) == 0) return 1;
+    if (n >= a && strcmp(url + n - a, man) == 0) return 1;
+    return 0;
+}
+
+static int f_discover(void *ctx, char *url, unsigned cap) {
+    struct fake *f = (struct fake *)ctx;
+    char path[700];
+    FILE *fp;
+    size_t n;
+    if (snprintf(path, sizeof path, "%s/insfix.dev", f->game) >= (int)sizeof path) return 1;
+    fp = fopen(path, "rb");
+    if (!fp) return 1;
+    if (!fgets(url, (int)cap, fp)) {
+        fclose(fp);
+        return 1;
+    }
+    fclose(fp);
+    n = strlen(url);
+    while (n && (url[n - 1] == '\n' || url[n - 1] == '\r')) url[--n] = 0;
+    return n ? 0 : 1;
+}
+
 static int f_fetch(void *ctx, const char *url, unsigned char *dst, unsigned cap, unsigned *out) {
     struct fake *f = (struct fake *)ctx;
     char path[700];
     FILE *fp;
     long sz;
     f->fetches++;
-    if (strcmp(url, UPD_MANIFEST_URL) != 0 && strcmp(url, UPD_SIG_URL) != 0) f->zip_fetches++;
+    if (!url_is_meta(url)) f->zip_fetches++;
     if (url_path(f, url, path, sizeof path) != 0) return -1;
     fp = fopen(path, "rb");
     if (!fp) return -1;
@@ -327,6 +356,7 @@ static int run_mode(int full, const char *game, const char *www, const char *wan
     int rc;
     unsigned i;
     memset(&fake, 0, sizeof fake);
+    memset(&host, 0, sizeof host);
     snprintf(fake.game, sizeof fake.game, "%s", game);
     if (www) snprintf(fake.www, sizeof fake.www, "%s", www);
     if (strlen(game) >= 512) return 1;
@@ -339,6 +369,7 @@ static int run_mode(int full, const char *game, const char *www, const char *wan
     host.move_file = f_move;
     host.delete_file = f_delete;
     host.exists = f_exists;
+    host.discover = f_discover;
     host.ctx = &fake;
     host.game = game_w;
     rc = upd_run(&host, full);

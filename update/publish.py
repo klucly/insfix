@@ -65,6 +65,7 @@ def _require_this_build(version, label, dll):
 
 
 def main():
+    dev = len(sys.argv) > 1 and sys.argv[1] == "dev"
     version, label = common.read_version()
     common.load_key()
     dll = common.ROOT / "insurgency" / "bin" / "client.dll"
@@ -72,23 +73,25 @@ def main():
     if not dll.exists() or not html.exists():
         raise SystemExit("build the client and the page before publishing")
     _require_this_build(version, label, dll)
-    common.PUBLIC.mkdir(parents=True, exist_ok=True)
+    out_dir = common.UPDATE / "dev" if dev else common.PUBLIC
+    base = common.DEV_BASE if dev else common.PUBLIC_BASE
+    out_dir.mkdir(parents=True, exist_ok=True)
     zip_name = f"{version}.zip"
-    zip_path = common.PUBLIC / zip_name
+    zip_path = out_dir / zip_name
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
         zf.write(dll, "bin/client.dll")
         zf.write(html, "html/news_home.html")
     blob = zip_path.read_bytes()
     _check_stored(blob)
     digest = hashlib.sha256(blob).hexdigest()
-    url = f"{common.PUBLIC_BASE}/{zip_name}"
+    url = f"{base}/{zip_name}"
     manifest = common.canonical_manifest(version, label, len(blob), digest, url)
     sig = common.sign_bytes(manifest, legacy=True, trusted=f"version:{version}")
-    (common.PUBLIC / "manifest.json").write_bytes(manifest)
-    (common.PUBLIC / "manifest.json.minisig").write_bytes(sig)
+    (out_dir / "manifest.json").write_bytes(manifest)
+    (out_dir / "manifest.json.minisig").write_bytes(sig)
     print(f"published version {version} ({label})")
     print(f"zip {zip_path} {len(blob)} bytes")
-    print(common.MANIFEST_URL)
+    print(base + "/manifest.json")
 
 
 if __name__ == "__main__":

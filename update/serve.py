@@ -1,35 +1,62 @@
 #!/usr/bin/env python3
-"""Serve update/public on 127.0.0.1:8765.
+"""Serve a signed insfix manifest.
 
-TEMPORARY. This is the local test server. It binds the loopback address
-only. The client bakes that URL. Replace the key and the URL before any
-real release. Restart this after it exits with:
+    python3 update/serve.py       public fallback, 0.0.0.0:8765
+    python3 update/serve.py dev   LAN dev server, 0.0.0.0:8767, UDP 8766
 
-    python3 update/serve.py
+The public server is what a client uses when GitHub has no release.
+The dev server answers only when the game directory contains insfix.dev.
+TEMPORARY TEST KEY. Replace the key before any real release.
 """
 
+import socket
+import sys
+import threading
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent / "public"
-HOST = "127.0.0.1"
-PORT = 8765
+import common
+
+PUBLIC_ROOT = common.PUBLIC
+DEV_ROOT = common.UPDATE / "dev"
 
 
 class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(ROOT), **kwargs)
-
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
 
+def make_handler(root):
+    directory = str(root)
+
+    def handler(*args, **kwargs):
+        return Handler(*args, directory=directory, **kwargs)
+
+    return handler
+
+
+def beacon():
+    message = b"INSFIX " + common.DEV_BASE.encode("ascii")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("0.0.0.0", common.DEV_UDP))
+    while True:
+        data, addr = sock.recvfrom(128)
+        if data.startswith(b"INSFIX?"):
+            sock.sendto(message, addr)
+
+
 def main():
-    if not (ROOT / "manifest.json").exists():
-        raise SystemExit("update/public/manifest.json is missing; run update/publish.py")
-    httpd = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"serving {ROOT} at http://{HOST}:{PORT}/manifest.json", flush=True)
+    dev = len(sys.argv) > 1 and sys.argv[1] == "dev"
+    root = DEV_ROOT if dev else PUBLIC_ROOT
+    port = 8767 if dev else 8765
+    if not (root / "manifest.json").exists():
+        raise SystemExit(f"{root}/manifest.json is missing; run update/publish.py")
+    if dev:
+        threading.Thread(target=beacon, daemon=True).start()
+    httpd = ThreadingHTTPServer(("0.0.0.0", port), make_handler(root))
+    print(f"serving {root} at http://0.0.0.0:{port}/manifest.json", flush=True)
     httpd.serve_forever()
 
 

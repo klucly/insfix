@@ -19,9 +19,18 @@ PUBLIC = UPDATE / "public"
 VERSION_FILE = UPDATE / "VERSION"
 
 # TEMPORARY. Change this, then rebuild, before any real release.
+# Development defaults to the local machine.
 PUBLIC_BASE = "http://127.0.0.1:8765"
+DEV_BASE = "http://127.0.0.1:8767"
+DEV_UDP = 8766
 MANIFEST_URL = PUBLIC_BASE + "/manifest.json"
 SIG_URL = PUBLIC_BASE + "/manifest.json.minisig"
+GITHUB_MANIFEST = (
+    "https://github.com/klucly/insfix/releases/latest/download/manifest.json"
+)
+GITHUB_SIG = (
+    "https://github.com/klucly/insfix/releases/latest/download/manifest.json.minisig"
+)
 UNTRUSTED = "TEMPORARY TEST KEY. Replace before any real release."
 
 KEY_COMMENT = "untrusted comment: " + UNTRUSTED + "\n"

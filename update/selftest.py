@@ -270,6 +270,38 @@ def main():
     if (game / "bin" / "client.dll").read_bytes() != dll:
         raise SystemExit("boot did not finish a staged swap")
 
+    game, www = prepare("public-fallback")
+    write_case(www, "public-server", version + 1, blob)
+    check(game, www, "ready", 1, 1, label="public-server")
+    if (game / "bin" / "client.dll").read_bytes() != dll:
+        raise SystemExit("public fallback did not install the zip")
+
+    game, www = prepare("github-bad")
+    write_case(www, "from-public", version + 1, blob)
+    gdir = www / "klucly" / "insfix" / "releases" / "latest" / "download"
+    gdir.mkdir(parents=True)
+    (gdir / "manifest.json").write_bytes((www / "manifest.json").read_bytes())
+    bad = bytearray((www / "manifest.json.minisig").read_bytes())
+    bad[-4] ^= 1
+    (gdir / "manifest.json.minisig").write_bytes(bad)
+    check(game, www, "ready", 1, 1, label="from-public")
+
+    game, www = prepare("dev-first")
+    (game / "insfix.dev").write_text("http://127.0.0.1:9/fromdev\n")
+    dev_dir = www / "fromdev"
+    dev_dir.mkdir()
+    dev_url = f"http://127.0.0.1:9/fromdev/{version + 1}.zip"
+    dev_man = common.canonical_manifest(
+        version + 1, "from-dev", len(blob), hashlib.sha256(blob).hexdigest(), dev_url
+    )
+    dev_sig = common.sign_bytes(dev_man, legacy=True, trusted=f"version:{version + 1}")
+    (dev_dir / "manifest.json").write_bytes(dev_man)
+    (dev_dir / "manifest.json.minisig").write_bytes(dev_sig)
+    (dev_dir / f"{version + 1}.zip").write_bytes(blob)
+    check(game, www, "ready", 1, 1, label="from-dev")
+    if (game / "bin" / "client.dll").read_bytes() != dll:
+        raise SystemExit("dev server did not install the zip")
+
     print("selftest ok")
 
 
