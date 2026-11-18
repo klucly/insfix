@@ -121,12 +121,37 @@ header {
 	letter-spacing: 0.04em;
 	vertical-align: top;
 }
-#view-servers, #view-log, #view-news {
+#view-servers, #view-news {
 	position: absolute;
 	left: 0;
 	right: 0;
 	top: 48px;
 	bottom: 0;
+}
+#news-list {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 0;
+	bottom: 0;
+	overflow: auto;
+}
+.news-post {
+	margin: 0 28px;
+	padding: 18px 0;
+	border-bottom: 1px solid rgba(242, 235, 216, 0.2);
+}
+.news-post h1 {
+	margin: 0 0 8px;
+	font-family: OratorStd, monospace;
+	font-size: 16px;
+	font-weight: normal;
+	letter-spacing: 0.06em;
+}
+.news-post p {
+	margin: 0;
+	font-size: 18px;
+	white-space: pre-wrap;
 }
 .head, .row {
 	display: -webkit-box;
@@ -301,7 +326,6 @@ header {
 	<header>
 		<div class="tabs">
 			<a class="tab on" id="tab-servers" href="favs://open"><i class="fa fa-server"></i><span>Active servers</span></a>
-			<button type="button" class="tab" id="tab-log"><i class="fa fa-file-text-o"></i><span>Change log</span></button>
 			<button type="button" class="tab" id="tab-news"><i class="fa fa-bullhorn"></i><span>Announcements</span></button>
 		</div>
 		<div class="tools">
@@ -328,19 +352,8 @@ header {
 		</div>
 	</section>
 
-	<section id="view-log" style="display:none">
-		<div class="placeholder">
-			<h1>Change log</h1>
-			<p id="log-ver"></p>
-			<p>Notes for this build will show here.</p>
-		</div>
-	</section>
-
 	<section id="view-news" style="display:none">
-		<div class="placeholder">
-			<h1>Announcements</h1>
-			<p>Announcements will show here.</p>
-		</div>
+		<div id="news-list"></div>
 	</section>
 </div>
 <script src="menu_servers.js"></script>
@@ -357,10 +370,8 @@ header {
 	function show(name) {
 		view = name;
 		document.getElementById("view-servers").style.display = name === "servers" ? "block" : "none";
-		document.getElementById("view-log").style.display = name === "log" ? "block" : "none";
 		document.getElementById("view-news").style.display = name === "news" ? "block" : "none";
 		document.getElementById("tab-servers").className = "tab" + (name === "servers" ? " on" : "");
-		document.getElementById("tab-log").className = "tab" + (name === "log" ? " on" : "");
 		document.getElementById("tab-news").className = "tab" + (name === "news" ? " on" : "");
 	}
 
@@ -573,7 +584,6 @@ header {
 	function applyUpdate() {
 		var btn = document.getElementById("btn-update");
 		var ver = document.getElementById("ver");
-		var logver = document.getElementById("log-ver");
 		var st = window.UPDATE_STATE || "idle";
 		var label = "Update";
 		var href = "update://check";
@@ -593,10 +603,6 @@ header {
 		}
 		paintButton(btn, label, href, disabled);
 		if (window.PATCH_LABEL && vcur !== window.PATCH_LABEL) setText(ver, window.PATCH_LABEL);
-		if (logver && window.PATCH_LABEL) {
-			var lcur = logver.firstChild ? logver.firstChild.nodeValue : "";
-			if (lcur !== window.PATCH_LABEL) setText(logver, window.PATCH_LABEL);
-		}
 		ver.style.display = st === "same" ? "none" : "";
 	}
 
@@ -643,8 +649,57 @@ header {
 		document.body.appendChild(s);
 	}
 
+	function paintNews() {
+		var box = document.getElementById("news-list");
+		var data = null;
+		var posts, i, post, el, h, p, title;
+		while (box.firstChild) box.removeChild(box.firstChild);
+		if (window.ANNOUNCEMENTS_RAW) {
+			try { data = JSON.parse(window.ANNOUNCEMENTS_RAW); } catch (e) { data = null; }
+		}
+		posts = data && data.posts;
+		if (!posts || !posts.length) {
+			el = document.createElement("div");
+			el.className = "placeholder";
+			h = document.createElement("h1");
+			setText(h, "Announcements");
+			p = document.createElement("p");
+			setText(p, "No announcements.");
+			el.appendChild(h);
+			el.appendChild(p);
+			box.appendChild(el);
+			return;
+		}
+		for (i = 0; i < posts.length; i++) {
+			post = posts[i] || {};
+			el = document.createElement("div");
+			el.className = "news-post";
+			h = document.createElement("h1");
+			title = (post.date || "") + "  " + (post.label || "");
+			setText(h, title);
+			p = document.createElement("p");
+			setText(p, post.text || "");
+			el.appendChild(h);
+			el.appendChild(p);
+			box.appendChild(el);
+		}
+	}
+
+	function pullNews() {
+		var s = document.createElement("script");
+		s.src = "announcements.js?t=" + Date.now();
+		s.onload = function () {
+			if (s.parentNode) s.parentNode.removeChild(s);
+			paintNews();
+		};
+		s.onerror = function () {
+			if (s.parentNode) s.parentNode.removeChild(s);
+			paintNews();
+		};
+		document.body.appendChild(s);
+	}
+
 	document.getElementById("tab-servers").onclick = function () { show("servers"); };
-	document.getElementById("tab-log").onclick = function () { show("log"); };
 	document.getElementById("tab-news").onclick = function () { show("news"); };
 	document.getElementById("btn-filter").onclick = function () {
 		var href = this.getAttribute("href") || "";
@@ -659,6 +714,8 @@ header {
 	setInterval(pull, 500);
 	pullUpdate();
 	setInterval(pullUpdate, 500);
+	pullNews();
+	setInterval(pullNews, 500);
 	pullFilter();
 	setInterval(pullFilter, 500);
 })();

@@ -2,6 +2,7 @@
 """Compile the updater and check it against the temporary test key."""
 
 import hashlib
+import json
 import shutil
 import struct
 import subprocess
@@ -144,8 +145,31 @@ def check_publish_plan():
     try:
         common.canonical_manifest(1, "t", 1, "ab" * 32, "https://127.0.0.1/x.zip")
     except SystemExit:
-        return
-    raise SystemExit("https loopback was accepted as a zip URL")
+        pass
+    else:
+        raise SystemExit("https loopback was accepted as a zip URL")
+    try:
+        pipeline.read_changes("/tmp/does-not-exist-insfix-changes")
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit("missing changelog was accepted")
+    notes = Path("/tmp/insfix-changes.txt")
+    notes.write_text("  \n")
+    try:
+        pipeline.read_changes(notes)
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit("empty changelog was accepted")
+    notes.write_text("Fixed the menu.\n")
+    if pipeline.read_changes(notes) != "Fixed the menu.":
+        raise SystemExit("changelog text was not kept")
+    blob = common.news_with_changes("1.0.0 alpha", "Hello from the notes.")
+    post = json.loads(blob)["posts"][0]
+    if post["text"] != "Hello from the notes." or post["label"] != "1.0.0 alpha":
+        raise SystemExit("news post was not added")
+    notes.unlink()
 
 
 def main():
@@ -324,6 +348,36 @@ def main():
     check(game, www, "ready", 1, 1, label="from-dev")
     if (game / "bin" / "client.dll").read_bytes() != dll:
         raise SystemExit("dev server did not install the zip")
+
+    def write_news(folder, text, flip=False):
+        payload = common.canonical_news([{
+            "date": "2026-11-18",
+            "label": "notes",
+            "text": text,
+        }])
+        sig = common.sign_bytes(payload, legacy=True, trusted="news")
+        if flip:
+            sig = bytearray(sig)
+            sig[-4] ^= 1
+            sig = bytes(sig)
+        (folder / "news.json").write_bytes(payload)
+        (folder / "news.json.minisig").write_bytes(sig)
+
+    game, www = prepare("news")
+    write_case(www, label, version, blob)
+    write_news(www, "Hello from the server.")
+    check(game, www, "same", 0, 0)
+    page = (game / "html" / "announcements.js").read_text()
+    if "Hello from the server." not in page or "ANNOUNCEMENTS_RAW" not in page:
+        raise SystemExit("news was not written for the page")
+
+    game, www = prepare("news-bad")
+    write_case(www, label, version, blob)
+    (game / "html" / "announcements.js").write_text('window.ANNOUNCEMENTS_RAW="old";\n')
+    write_news(www, "should not replace", flip=True)
+    check(game, www, "same", 0, 0)
+    if (game / "html" / "announcements.js").read_text() != 'window.ANNOUNCEMENTS_RAW="old";\n':
+        raise SystemExit("bad news signature replaced the posts")
 
     print("selftest ok")
 

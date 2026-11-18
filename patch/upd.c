@@ -18,6 +18,7 @@ void blake2b_512(unsigned char out[64], const unsigned char *in, unsigned long l
 
 enum {
     MAN_CAP = 4096,
+    NEWS_CAP = 32768,
     SIG_CAP = 2048,
     ZIP_CAP = 12u * 1024u * 1024u,
     HTML_CAP = 256u * 1024u,
@@ -28,9 +29,10 @@ enum {
 
 struct scratch {
     unsigned char man[MAN_CAP];
+    unsigned char news[NEWS_CAP];
     unsigned char sig[SIG_CAP];
-    unsigned char sm[MAN_CAP + 64];
-    unsigned char opened[MAN_CAP + 64];
+    unsigned char sm[NEWS_CAP + 64];
+    unsigned char opened[NEWS_CAP + 64];
     unsigned char gmsg[64 + COMMENT_CAP];
     unsigned char pre[64];
     unsigned char hash[32];
@@ -179,7 +181,7 @@ static int ed_ok(struct scratch *sc, const unsigned char sig[64], const unsigned
                  unsigned n, const unsigned char pk[32]) {
     unsigned long long mlen = 0;
     unsigned i;
-    if (n > MAN_CAP) return -1;
+    if (n > NEWS_CAP) return -1;
     for (i = 0; i < 64; i++) sc->sm[i] = sig[i];
     for (i = 0; i < n; i++) sc->sm[64 + i] = msg[i];
     if (crypto_sign_ed25519_tweet_open(sc->opened, &mlen, sc->sm,
@@ -597,26 +599,129 @@ static int dev_base(const struct upd_host *host, char *dst, unsigned cap) {
     return 0;
 }
 
+static int copy_str(char *dst, unsigned cap, const char *src) {
+    unsigned i = 0;
+    while (src[i]) {
+        if (i + 1 >= cap) return -1;
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = 0;
+    return 0;
+}
+
+static int has_news_prefix(const unsigned char *p, unsigned n) {
+    const char *lit = "{\"posts\":";
+    unsigned i;
+    for (i = 0; lit[i]; i++) {
+        if (i >= n || p[i] != (unsigned char)lit[i]) return 0;
+    }
+    return 1;
+}
+
+/* News is optional. A missing or bad file leaves the previous posts. */
+static void pull_news(const struct upd_host *host, struct scratch *sc,
+                      const char *news_url, const char *news_sig) {
+    unsigned news_n = 0;
+    unsigned sig_n = 0;
+    unsigned qcap;
+    unsigned o = 0;
+    unsigned i;
+    char *js;
+    unsigned short path[PATH_CAP];
+    const char *prefix = "window.ANNOUNCEMENTS_RAW=";
+    if (!news_url || !news_url[0] || !news_sig || !news_sig[0]) return;
+    if (host->fetch(host->ctx, news_url, sc->news, NEWS_CAP, &news_n) != 0 || news_n < 10)
+        return;
+    if (!has_news_prefix(sc->news, news_n)) return;
+    if (host->fetch(host->ctx, news_sig, sc->sig, SIG_CAP, &sig_n) != 0 || sig_n == 0) return;
+    if (verify_sig(sc, sc->news, news_n, sc->sig, sig_n) != 0) return;
+    qcap = news_n * 2 + 80;
+    js = (char *)host->alloc(host->ctx, qcap);
+    if (!js) return;
+    while (prefix[o]) {
+        js[o] = prefix[o];
+        o++;
+    }
+    if (o + 1 >= qcap) {
+        host->release(host->ctx, js);
+        return;
+    }
+    js[o++] = '"';
+    for (i = 0; i < news_n; i++) {
+        unsigned char c = sc->news[i];
+        if (c == '"' || c == '\\' || c == '\n' || c == '\r') {
+            if (o + 2 >= qcap) {
+                host->release(host->ctx, js);
+                return;
+            }
+            js[o++] = '\\';
+            if (c == '\n') js[o++] = 'n';
+            else if (c == '\r') js[o++] = 'r';
+            else js[o++] = (char)c;
+        } else if (c < 0x20 || c >= 0x7f) {
+            host->release(host->ctx, js);
+            return;
+        } else {
+            if (o + 1 >= qcap) {
+                host->release(host->ctx, js);
+                return;
+            }
+            js[o++] = (char)c;
+        }
+    }
+    if (o + 3 >= qcap) {
+        host->release(host->ctx, js);
+        return;
+    }
+    js[o++] = '"';
+    js[o++] = ';';
+    js[o++] = '\n';
+    if (path_join(path, host->game, "\\html\\announcements.js") != 0) {
+        host->release(host->ctx, js);
+        return;
+    }
+    host->write_file(host->ctx, path, js, o);
+    host->release(host->ctx, js);
+}
+
 /* 0 is a verified manifest. 1 is no answer. -1 is a bad signature or body
-   from every source that answered. Dev, then GitHub, then the public server. */
-static int load_manifest(const struct upd_host *host, struct scratch *sc, struct man_info *man) {
+   from every source that answered. Dev, then GitHub, then the public server.
+   On success, news_url and news_sig name the posts from that same source. */
+static int load_manifest(const struct upd_host *host, struct scratch *sc, struct man_info *man,
+                         char *news_url, unsigned news_cap, char *news_sig, unsigned news_sig_cap) {
     char base[180];
     char man_url[220];
     char sig_url[220];
     int saw_bad = 0;
     int r;
+    if (news_cap) news_url[0] = 0;
+    if (news_sig_cap) news_sig[0] = 0;
     if (dev_base(host, base, sizeof base) == 0 &&
         join_url(man_url, sizeof man_url, base, "/manifest.json") == 0 &&
         join_url(sig_url, sizeof sig_url, base, "/manifest.json.minisig") == 0) {
         r = try_source(host, sc, man, man_url, sig_url);
-        if (r == 0) return 0;
+        if (r == 0) {
+            if (join_url(news_url, news_cap, base, "/news.json") != 0) news_url[0] = 0;
+            if (join_url(news_sig, news_sig_cap, base, "/news.json.minisig") != 0)
+                news_sig[0] = 0;
+            return 0;
+        }
         if (r < 0) saw_bad = 1;
     }
     r = try_source(host, sc, man, UPD_GITHUB_MANIFEST, UPD_GITHUB_SIG);
-    if (r == 0) return 0;
+    if (r == 0) {
+        copy_str(news_url, news_cap, UPD_GITHUB_NEWS);
+        copy_str(news_sig, news_sig_cap, UPD_GITHUB_NEWS_SIG);
+        return 0;
+    }
     if (r < 0) saw_bad = 1;
     r = try_source(host, sc, man, UPD_MANIFEST_URL, UPD_SIG_URL);
-    if (r == 0) return 0;
+    if (r == 0) {
+        copy_str(news_url, news_cap, UPD_NEWS_URL);
+        copy_str(news_sig, news_sig_cap, UPD_NEWS_SIG);
+        return 0;
+    }
     if (r < 0) saw_bad = 1;
     return saw_bad ? -1 : 1;
 }
@@ -632,6 +737,8 @@ int upd_run(const struct upd_host *host, int full) {
     int looked;
     int wrote_dll = 0;
     int rc = -1;
+    char news_url[220];
+    char news_sig[220];
 
     if (!host || !host->game || !host->alloc || !host->release || !host->fetch ||
         !host->write_file || !host->move_file || !host->delete_file || !host->exists)
@@ -652,7 +759,8 @@ int upd_run(const struct upd_host *host, int full) {
             write_status(host, "fail", 0);
             return -1;
         }
-        looked = load_manifest(host, sc, &man);
+        looked = load_manifest(host, sc, &man, news_url, sizeof news_url, news_sig, sizeof news_sig);
+        if (looked == 0) pull_news(host, sc, news_url, news_sig);
         host->release(host->ctx, sc);
         if (looked > 0) {
             write_status(host, "idle", 0);
@@ -680,7 +788,9 @@ int upd_run(const struct upd_host *host, int full) {
         write_status(host, "fail", 0);
         return -1;
     }
-    if (load_manifest(host, sc, &man) != 0) goto bad;
+    if (load_manifest(host, sc, &man, news_url, sizeof news_url, news_sig, sizeof news_sig) != 0)
+        goto bad;
+    pull_news(host, sc, news_url, news_sig);
     if (man.version <= UPD_VERSION) {
         write_status(host, "same", 0);
         rc = 0;

@@ -27,8 +27,12 @@ def main():
 #define UPD_LABEL "%s"
 #define UPD_GITHUB_MANIFEST "%s"
 #define UPD_GITHUB_SIG "%s"
+#define UPD_GITHUB_NEWS "%s"
+#define UPD_GITHUB_NEWS_SIG "%s"
 #define UPD_MANIFEST_URL "%s"
 #define UPD_SIG_URL "%s"
+#define UPD_NEWS_URL "%s"
+#define UPD_NEWS_SIG "%s"
 static const unsigned char UPD_KEYNUM[8] = { %s };
 static const unsigned char UPD_PK[32] = { %s };
 #endif
@@ -37,8 +41,12 @@ static const unsigned char UPD_PK[32] = { %s };
         label,
         common.GITHUB_MANIFEST,
         common.GITHUB_SIG,
+        common.GITHUB_NEWS,
+        common.GITHUB_NEWS_SIG,
         common.MANIFEST_URL,
         common.SIG_URL,
+        common.NEWS_URL,
+        common.NEWS_SIG,
         key_bytes,
         pk_bytes,
     )

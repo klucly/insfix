@@ -186,14 +186,17 @@ static void f_release(void *ctx, void *p) {
     free(p);
 }
 
-static int url_is_meta(const char *url) {
+static int ends_with(const char *url, const char *tail) {
     size_t n = strlen(url);
-    const char *man = "manifest.json";
-    const char *sig = "manifest.json.minisig";
-    size_t a = strlen(man);
-    size_t b = strlen(sig);
-    if (n >= b && strcmp(url + n - b, sig) == 0) return 1;
-    if (n >= a && strcmp(url + n - a, man) == 0) return 1;
+    size_t t = strlen(tail);
+    return n >= t && strcmp(url + n - t, tail) == 0;
+}
+
+static int url_is_meta(const char *url) {
+    if (ends_with(url, "manifest.json.minisig")) return 1;
+    if (ends_with(url, "manifest.json")) return 1;
+    if (ends_with(url, "news.json.minisig")) return 1;
+    if (ends_with(url, "news.json")) return 1;
     return 0;
 }
 

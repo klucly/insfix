@@ -7,7 +7,9 @@ The client bakes PUBLIC_BASE. Plain HTTP is only for the local server.
 
 import base64
 import hashlib
+import json
 import os
+from datetime import date
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -28,7 +30,13 @@ SIG_URL = PUBLIC_BASE + "/manifest.json.minisig"
 GITHUB_RELEASE_BASE = "https://github.com/klucly/insfix/releases/latest/download"
 GITHUB_MANIFEST = GITHUB_RELEASE_BASE + "/manifest.json"
 GITHUB_SIG = GITHUB_RELEASE_BASE + "/manifest.json.minisig"
+GITHUB_NEWS = GITHUB_RELEASE_BASE + "/news.json"
+GITHUB_NEWS_SIG = GITHUB_RELEASE_BASE + "/news.json.minisig"
 GITHUB_REPO = "klucly/insfix"
+NEWS_URL = PUBLIC_BASE + "/news.json"
+NEWS_SIG = PUBLIC_BASE + "/news.json.minisig"
+NEWS_FILE = UPDATE / "news.json"
+NEWS_CAP = 32768
 UNTRUSTED = "TEMPORARY TEST KEY. Replace before any real release."
 
 KEY_COMMENT = "untrusted comment: " + UNTRUSTED + "\n"
@@ -160,3 +168,50 @@ def sign_bytes(message, legacy, trusted):
         + _b64(global_sig) + "\n"
     )
     return body.encode("ascii")
+
+
+def _news_text_ok(text):
+    for ch in text:
+        o = ord(ch)
+        if ch in "\n\t":
+            continue
+        if o < 32 or o == 127:
+            return False
+    return True
+
+
+def canonical_news(posts):
+    """One JSON object the client will accept. Newest post first."""
+    clean = []
+    for post in posts:
+        if not isinstance(post, dict):
+            raise SystemExit("news post is not an object")
+        item = {}
+        for key in ("date", "label", "text"):
+            value = post.get(key)
+            if not isinstance(value, str) or value == "":
+                raise SystemExit(f"news post needs a {key}")
+            if not _news_text_ok(value):
+                raise SystemExit("news post has a control character")
+            item[key] = value
+        clean.append(item)
+    blob = (json.dumps({"posts": clean}, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
+    if len(blob) > NEWS_CAP or not blob.startswith(b'{"posts":'):
+        raise SystemExit("news file is too large for the client")
+    return blob
+
+
+def load_news():
+    if not NEWS_FILE.exists():
+        return []
+    data = json.loads(NEWS_FILE.read_text(encoding="ascii"))
+    posts = data.get("posts") if isinstance(data, dict) else None
+    if not isinstance(posts, list):
+        raise SystemExit("news.json has no posts list")
+    canonical_news(posts)
+    return posts
+
+
+def news_with_changes(label, changes):
+    post = {"date": date.today().isoformat(), "label": label, "text": changes}
+    return canonical_news([post] + load_news())

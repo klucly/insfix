@@ -2,18 +2,19 @@
 """Build the current update/VERSION and publish it.
 
     python3 update/pipeline.py dev
-        Dev server only. Use this before a commit.
+        Dev server only. Use this before a commit. Copies the current
+        news file to that server and does not add a post.
 
-    python3 update/pipeline.py all
+    python3 update/pipeline.py all CHANGES.txt
         Dev server, public server, and a GitHub release.
-        The tree must be committed and pushed on dev first.
-        This does not merge into main.
+        CHANGES.txt is required. Those notes become the GitHub release
+        text and the newest post in news.json on GitHub and both servers.
+        The tree must be committed and pushed on dev first, except
+        the changelog file. This does not merge into main.
 
-The zip includes insurgency/html/news_home.html as it is now.
-Announcement text is not generated here. A private GitHub release
-is still uploaded, and the game cannot download it until the repo
-is public. The release is not marked as a prerelease, because the
-client asks for releases/latest and GitHub hides prereleases there.
+A private GitHub release is still uploaded, and the game cannot
+download it until the repo is public. The release is not a prerelease,
+because the client asks for releases/latest and GitHub hides those.
 
 TEMPORARY TEST KEY. Replace update/keys before any real release.
 """
@@ -61,11 +62,47 @@ def _git(*args):
     ).strip()
 
 
-def require_release_commit():
+def read_changes(path):
+    file = Path(path)
+    if not file.is_file():
+        raise SystemExit(f"changelog file is missing: {path}")
+    text = file.read_text(encoding="utf-8")
+    if text.startswith("\ufeff"):
+        raise SystemExit("changelog file has a byte-order mark")
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        raise SystemExit("changelog file is empty")
+    if len(text) > 4000:
+        raise SystemExit("changelog file is longer than 4000 characters")
+    for ch in text:
+        o = ord(ch)
+        if ch in "\n\t":
+            continue
+        if o < 32 or o == 127:
+            raise SystemExit("changelog file has a control character")
+    return text
+
+
+def _ignore_path(path):
+    if not path:
+        return None
+    try:
+        return str(Path(path).resolve().relative_to(common.ROOT))
+    except ValueError:
+        return None
+
+
+def require_release_commit(changes_path):
     """The GitHub tag points at origin/dev. That commit has to be this version."""
+    skip = set()
+    ignored = _ignore_path(changes_path)
+    if ignored:
+        skip.add(ignored)
     dirty = []
     for line in _git("status", "--porcelain").splitlines():
         path = line[3:]
+        if path in skip:
+            continue
         dirty.append(path)
     if dirty:
         raise SystemExit(
@@ -128,7 +165,24 @@ def _api(method, url, token, payload=None, body=None, content_type=None):
         raise SystemExit(f"GitHub {method} failed ({err.code}): {message}") from None
 
 
-def upload_github(info):
+def publish_news(blob, targets):
+    sig = common.sign_bytes(blob, legacy=True, trusted="news")
+    common.NEWS_FILE.write_bytes(blob)
+    folders = []
+    if "dev" in targets:
+        folders.append(common.UPDATE / "dev")
+    if "public" in targets:
+        folders.append(common.PUBLIC)
+    if "github" in targets:
+        folders.append(common.UPDATE / "github")
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "news.json").write_bytes(blob)
+        (folder / "news.json.minisig").write_bytes(sig)
+    print(f"news {common.NEWS_FILE} {len(blob)} bytes")
+
+
+def upload_github(info, changes):
     token = _token()
     repo = common.GITHUB_REPO
     version = info["version"]
@@ -158,7 +212,7 @@ def upload_github(info):
             "tag_name": tag,
             "target_commitish": "dev",
             "name": info["label"],
-            "body": "",
+            "body": changes,
             "draft": False,
             "prerelease": False,
         },
@@ -168,7 +222,13 @@ def upload_github(info):
         raise SystemExit("GitHub did not return an upload URL")
     upload_root = upload_url.split("{", 1)[0]
     out_dir = info["out_dir"]
-    names = ["manifest.json", "manifest.json.minisig", info["zip_name"]]
+    names = [
+        "manifest.json",
+        "manifest.json.minisig",
+        info["zip_name"],
+        "news.json",
+        "news.json.minisig",
+    ]
     for name in names:
         payload = (out_dir / name).read_bytes()
         query = urllib.parse.urlencode({"name": name})
@@ -185,9 +245,21 @@ def upload_github(info):
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    changes = None
+    changes_path = None
+    if mode == "all":
+        if len(sys.argv) != 3:
+            raise SystemExit("usage: python3 update/pipeline.py all CHANGES.txt")
+        changes_path = sys.argv[2]
+        changes = read_changes(changes_path)
+    elif mode != "dev" or len(sys.argv) != 2:
+        raise SystemExit(
+            "usage: python3 update/pipeline.py dev\n"
+            "       python3 update/pipeline.py all CHANGES.txt"
+        )
     targets = targets_for(mode)
     if "github" in targets:
-        require_release_commit()
+        require_release_commit(changes_path)
         _token()
     build_client()
     published = None
@@ -195,8 +267,14 @@ def main():
         info = publish.publish_target(target)
         if target == "github":
             published = info
+    if changes:
+        _version, label = common.read_version()
+        blob = common.news_with_changes(label, changes)
+    else:
+        blob = common.canonical_news(common.load_news())
+    publish_news(blob, targets)
     if published:
-        upload_github(published)
+        upload_github(published, changes)
 
 
 if __name__ == "__main__":

@@ -4,12 +4,16 @@
    Plain HTTP stays on for those servers. HTTPS is only for GitHub. */
 #ifndef UPD_EMBED_H
 #define UPD_EMBED_H
-#define UPD_VERSION 13
-#define UPD_LABEL "1.0.12 alpha"
+#define UPD_VERSION 14
+#define UPD_LABEL "1.0.13 alpha"
 #define UPD_GITHUB_MANIFEST "https://github.com/klucly/insfix/releases/latest/download/manifest.json"
 #define UPD_GITHUB_SIG "https://github.com/klucly/insfix/releases/latest/download/manifest.json.minisig"
+#define UPD_GITHUB_NEWS "https://github.com/klucly/insfix/releases/latest/download/news.json"
+#define UPD_GITHUB_NEWS_SIG "https://github.com/klucly/insfix/releases/latest/download/news.json.minisig"
 #define UPD_MANIFEST_URL "http://127.0.0.1:8765/manifest.json"
 #define UPD_SIG_URL "http://127.0.0.1:8765/manifest.json.minisig"
+#define UPD_NEWS_URL "http://127.0.0.1:8765/news.json"
+#define UPD_NEWS_SIG "http://127.0.0.1:8765/news.json.minisig"
 static const unsigned char UPD_KEYNUM[8] = { 0x47, 0x36, 0xc1, 0x8c, 0x59, 0xfd, 0x61, 0xd5 };
 static const unsigned char UPD_PK[32] = { 0x19, 0xe9, 0x90, 0xcb, 0xd4, 0xf3, 0xae, 0xfd, 0x75, 0xa1, 0xbe, 0x47, 0x9c, 0x24, 0x2b, 0x3c, 0x74, 0x3a, 0xe5, 0x19, 0xfb, 0xaa, 0x15, 0x64, 0x02, 0xa1, 0xc3, 0xbe, 0xfc, 0x27, 0x8b, 0x56 };
 #endif
