@@ -55,6 +55,10 @@ SITES = [
     ("soft filter refilters", 0x10222A1A, "e8c11c0000", "call", 5, "hook_refilter"),
     ("row visibility follows playlist", 0x1024030A, "84c0884609", "jmp", 5, "hook_vis"),
     ("record a live row", 0x10240326, "e8550b0000", "call", 5, "hook_sr"),
+    # Replaces the status function. The body counts item hide bytes, and
+    # writing those bytes while the page is built takes the list down.
+    # The cave does not return into the original.
+    ("status count matches visible rows", 0x10240E80, "558bec81ec34010000", "jmp", 9, "hook_post"),
     # Before malloc(0x218). A filtered tagged server never reaches the
     # constructor. The original push is replayed on the build path.
     ("skip a filtered row constructor", 0x10240280, "6818020000", "jmp", 5, "hook_alloc"),
@@ -80,7 +84,9 @@ SITES = [
     ("bound norepeat args", 0x1013E43C, "66890a83c202", "call", 6, "cc_store_lo"),
     ("bound name cmd", 0x10141871, "66890e83c602", "call", 6, "cc_store_hi"),
     # Menu stats. Replaces the "wait for the NWI record" test, the lookup,
-    # and the one-shot flag. The paint tail at 0x10226c6c is unchanged.
+    # and the one-shot flag. The tail at 0x10226c6c still draws the labels.
+    # Its rank-image store is a separate detour so a zero tier cannot hide
+    # the menu character.
     (
         "menu stats read steam",
         0x10226C21,
@@ -88,6 +94,14 @@ SITES = [
         "jmp",
         0x4B,
         "hook_menu",
+    ),
+    (
+        "menu stats keep the model",
+        0x10226E9A,
+        "8b96a8010000",
+        "jmp",
+        6,
+        "hook_model",
     ),
     # After "2.4.2.4" and the optional " CL%i" are in the 64-byte label
     # buffer. The next instruction loads the localizer; the cave replays it.
@@ -132,6 +146,49 @@ SITES = [
         "jmp",
         8,
         "hook_chat",
+    ),
+    # Options::OnCommand. The InsFix tab hides the five settings pages
+    # through IVPanel::SetVisible (0x103fe870) and does not fall through.
+    # 0x103fe600 only flips an internal flag. Other commands show those
+    # pages, then the original runs.
+    (
+        "settings InsFix tab",
+        0x10225B80,
+        "558bec568bf1",
+        "jmp",
+        6,
+        "hook_opt",
+    ),
+    # DialogListButton click. The next instruction is push ebx. An empty
+    # choice list divides by zero, which is what the InsFix row did.
+    (
+        "empty settings row does not crash",
+        0x102157C0,
+        "558bec33c0394508",
+        "jmp",
+        8,
+        "hook_cycle",
+    ),
+    # GameSettings::OnCommand. The stolen bytes are push ebp, mov ebp,
+    # sub esp, 0x10. The next instruction is push edi.
+    (
+        "game settings spam choice",
+        0x10211140,
+        "558bec83ec10",
+        "jmp",
+        6,
+        "hook_gs_cmd",
+    ),
+    # GameSettings::ApplySchemeSettings, the call that loads the footer.
+    # esi is still the page here. The footer result overwrites it, and the
+    # epilogue only restores the caller's esi.
+    (
+        "game settings spam highlight",
+        0x10211079,
+        "e8329bffff",
+        "jmp",
+        5,
+        "hook_gs_sync",
     ),
 ]
 
@@ -461,6 +518,10 @@ def assemble():
         raise SystemExit("cave data is missing sv_playlist")
     if sym.get("base") != CODE_VA or sym.get("vars") != DATA_VA:
         raise SystemExit(f"link addresses drifted: {sym.get('base'):#x} {sym.get('vars'):#x}")
+    if sym.get("spam_state_end", 0) - sym.get("spam_state", 0) != 2064:
+        raise SystemExit("spam_state size drifted from struct spam_state")
+    if sym.get("spam_on", 0) - sym.get("spam_state", 0) != 2060:
+        raise SystemExit("spam_on is not the last field of spam_state")
     return sym, code_b, data_b
 
 

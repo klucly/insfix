@@ -6,8 +6,9 @@
     python3 update/publish.py github     files for a GitHub release
 
 update/pipeline.py builds the client and then calls this. The zip ships
-insurgency/html/news_home.html unchanged. Announcement text is not
-written here.
+insurgency/html/news_home.html unchanged. The menu resources are not
+members: a client that does not know those names rejects the whole zip.
+The new client writes them on startup. Announcement text is not written here.
 
 TEMPORARY TEST KEY. The signature uses update/keys/patch.key.
 """
@@ -21,6 +22,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
+
+
+REQUIRED = [b"bin/client.dll", b"html/news_home.html"]
+OPTIONAL = [
+    b"custom/insfix/resource/ui/gameui/basemodpanel.res",
+    b"custom/insfix/resource/ui/gameui/options.res",
+    b"custom/insfix/resource/ui/gameui/gamesettings.res",
+]
 
 
 def _check_stored(blob):
@@ -40,7 +49,10 @@ def _check_stored(blob):
         name = blob[off + 30 : off + 30 + nl]
         names.append(name)
         off += 30 + nl + el + comp
-    if names != [b"bin/client.dll", b"html/news_home.html"]:
+    if names[: len(REQUIRED)] != REQUIRED:
+        raise SystemExit(f"zip names are {names!r}")
+    extra = names[len(REQUIRED) :]
+    if len(extra) != len(set(extra)) or any(name not in OPTIONAL for name in extra):
         raise SystemExit(f"zip names are {names!r}")
 
 

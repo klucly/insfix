@@ -165,6 +165,7 @@ header {
 	left: 0;
 	right: 0;
 	top: 0;
+	z-index: 1;
 	height: 28px;
 	padding: 0 124px 0 8px;
 	background: rgba(27, 22, 22, 0.95);
@@ -178,6 +179,8 @@ header {
 	position: absolute;
 	right: 8px;
 	top: 2px;
+	z-index: 2;
+	display: block;
 	height: 24px;
 	margin: 0;
 	padding: 0 8px;
@@ -206,7 +209,7 @@ header {
 }
 .row {
 	min-height: 32px;
-	padding: 0 8px;
+	padding: 0 124px 0 8px;
 	border-bottom: 1px solid rgba(242, 235, 216, 0.08);
 	line-height: 32px;
 	font-size: 16px;
@@ -330,6 +333,7 @@ header {
 		</div>
 		<div class="tools">
 			<span id="ver"></span>
+			<a class="tool" id="btn-reload" href="reload://">Refresh</a>
 			<a class="tool" id="btn-update" href="update://check">Update</a>
 		</div>
 	</header>
@@ -342,8 +346,8 @@ header {
 			<span class="c-map">Map</span>
 			<span class="c-ping">Ping</span>
 			<span class="c-mods">Mods</span>
-			<a class="mode-filter" id="btn-filter" href="filt://coop">Co-op + PvP</a>
 		</div>
+		<a class="mode-filter" id="btn-filter" href="filt://coop">Co-op + PvP</a>
 		<div id="rows"></div>
 		<div id="join" style="display:none">
 			<span id="join-name"></span>
@@ -600,10 +604,13 @@ header {
 			disabled = true;
 		} else if (st === "fail") {
 			label = "Failed";
+		} else if (st === "down") {
+			label = "Unreachable";
+			disabled = true;
 		}
 		paintButton(btn, label, href, disabled);
 		if (window.PATCH_LABEL && vcur !== window.PATCH_LABEL) setText(ver, window.PATCH_LABEL);
-		ver.style.display = st === "same" ? "none" : "";
+		ver.style.display = (st === "same" || st === "down") ? "none" : "";
 	}
 
 	function pullUpdate() {

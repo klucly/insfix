@@ -17,6 +17,8 @@ typedef void *(__attribute__((stdcall)) *pfn_CreateFileW)(const unsigned short *
                                                          void *, unsigned, unsigned, void *);
 typedef int (__attribute__((stdcall)) *pfn_WriteFile)(void *, const void *, unsigned, unsigned *, void *);
 typedef int (__attribute__((stdcall)) *pfn_CloseHandle)(void *);
+typedef int (__attribute__((stdcall)) *pfn_ReadFile)(void *, void *, unsigned, unsigned *, void *);
+typedef int (__attribute__((stdcall)) *pfn_CreateDirectoryW)(const unsigned short *, void *);
 typedef int (__attribute__((stdcall)) *pfn_MoveFileExW)(const unsigned short *, const unsigned short *, unsigned);
 typedef int (__attribute__((stdcall)) *pfn_DeleteFileW)(const unsigned short *);
 typedef void *(__attribute__((stdcall)) *pfn_HttpOpen)(const unsigned short *, unsigned,
@@ -36,7 +38,7 @@ typedef int (__attribute__((stdcall)) *pfn_HttpOption)(void *, unsigned, void *,
 typedef int (__attribute__((stdcall)) *pfn_HttpHeaders)(void *, unsigned, const unsigned short *, void *,
                                                        unsigned *, unsigned *);
 
-/* Order is the store order in upd_call. Nine pointers, 36 bytes on i386. */
+/* Order is the store order in upd_call. Ten pointers, 40 bytes on i386. */
 struct upd_imp {
     void *LoadLibraryExA;
     void *GetProcAddress;
@@ -47,10 +49,11 @@ struct upd_imp {
     void *CreateFileW;
     void *WriteFile;
     void *CloseHandle;
+    void *ReadFile;
 };
 
 typedef char upd_ptr_ok[(sizeof(void *) == 4) ? 1 : -1];
-typedef char upd_imp_ok[(sizeof(struct upd_imp) == 36) ? 1 : -1];
+typedef char upd_imp_ok[(sizeof(struct upd_imp) == 40) ? 1 : -1];
 
 struct win_ctx {
     pfn_VirtualAlloc valloc;
@@ -58,6 +61,8 @@ struct win_ctx {
     pfn_CreateFileW create;
     pfn_WriteFile write;
     pfn_CloseHandle close;
+    pfn_ReadFile read;
+    pfn_CreateDirectoryW mkdir;
     pfn_MoveFileExW move;
     pfn_DeleteFileW del;
     pfn_HttpOpen http_open;
@@ -89,7 +94,7 @@ enum {
     FROM_ADDRESS = 6u
 };
 
-int upd_go(struct upd_imp *imp, int mode);
+int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam);
 
 /* The DLL is DYNAMIC_BASE. An absolute address of this cave is not in
    the PE relocation table, so it is wrong whenever the image moves.
@@ -124,12 +129,39 @@ static void w_release(void *ctx, void *p) {
     if (p) w->vfree(p, 0, MEM_RELEASE);
 }
 
+/* Create each parent of a file path. An existing directory is not an error. */
+static void ensure_parents(struct win_ctx *w, const unsigned short *path) {
+    unsigned short buf[520];
+    unsigned n = 0;
+    unsigned i;
+    if (!w->mkdir || !path) return;
+    while (path[n] && n + 1 < 520) {
+        buf[n] = path[n];
+        n++;
+    }
+    buf[n] = 0;
+    for (i = 1; i < n; i++) {
+        unsigned short c = buf[i];
+        if (c != '\\' && c != '/') continue;
+        buf[i] = 0;
+        w->mkdir(buf, 0);
+        buf[i] = c;
+    }
+}
+
 static int w_write(void *ctx, const unsigned short *path, const void *data, unsigned n) {
     struct win_ctx *w = (struct win_ctx *)ctx;
     void *h;
     unsigned off = 0;
+    int tried = 0;
+again:
     h = w->create(path, GENERIC_WRITE, 1, 0, CREATE_ALWAYS, FILE_NORMAL, 0);
-    if (bad_handle(h)) return -1;
+    if (bad_handle(h)) {
+        if (tried) return -1;
+        tried = 1;
+        ensure_parents(w, path);
+        goto again;
+    }
     while (off < n) {
         unsigned chunk = 0;
         if (!w->write(h, (const unsigned char *)data + off, n - off, &chunk, 0) || chunk == 0) {
@@ -152,6 +184,34 @@ static int w_move(void *ctx, const unsigned short *from, const unsigned short *t
 static int w_delete(void *ctx, const unsigned short *path) {
     struct win_ctx *w = (struct win_ctx *)ctx;
     w->del(path);
+    return 0;
+}
+
+static int w_read(void *ctx, const unsigned short *path, unsigned char *dst, unsigned cap, unsigned *out) {
+    struct win_ctx *w = (struct win_ctx *)ctx;
+    void *h;
+    unsigned got = 0;
+    unsigned extra = 0;
+    unsigned char one = 0;
+    if (!w->read || !dst || !out) return -1;
+    h = w->create(path, GENERIC_READ, SHARE_ALL, 0, OPEN_EXISTING, FILE_NORMAL, 0);
+    if (bad_handle(h)) return -1;
+    while (got < cap) {
+        unsigned chunk = 0;
+        if (!w->read(h, dst + got, cap - got, &chunk, 0)) {
+            w->close(h);
+            return -1;
+        }
+        if (chunk == 0) break;
+        got += chunk;
+    }
+    /* A file that does not fit is not a partial list. */
+    if (w->read(h, &one, 1, &extra, 0) && extra) {
+        w->close(h);
+        return -1;
+    }
+    w->close(h);
+    *out = got;
     return 0;
 }
 
@@ -395,7 +455,7 @@ done:
     return 1;
 }
 
-int upd_go(struct upd_imp *imp, int mode) {
+int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam) {
     struct win_ctx ctx;
     struct upd_host host;
     unsigned short modpath[520];
@@ -418,11 +478,13 @@ int upd_go(struct upd_imp *imp, int mode) {
     ctx.create = (pfn_CreateFileW)imp->CreateFileW;
     ctx.write = (pfn_WriteFile)imp->WriteFile;
     ctx.close = (pfn_CloseHandle)imp->CloseHandle;
+    ctx.read = (pfn_ReadFile)imp->ReadFile;
     if (!ctx.valloc || !ctx.vfree || !ctx.create || !ctx.write || !ctx.close) return -1;
     k32 = load("kernel32.dll", 0, 0);
     if (!k32) return -1;
     ctx.move = (pfn_MoveFileExW)proc(k32, "MoveFileExW");
     ctx.del = (pfn_DeleteFileW)proc(k32, "DeleteFileW");
+    ctx.mkdir = (pfn_CreateDirectoryW)proc(k32, "CreateDirectoryW");
     if (!ctx.move || !ctx.del) return -1;
 
     getmod = (pfn_GetModuleHandleExW)imp->GetModuleHandleExW;
@@ -444,12 +506,26 @@ int upd_go(struct upd_imp *imp, int mode) {
     host.move_file = w_move;
     host.delete_file = w_delete;
     host.exists = w_exists;
+    host.read_file = ctx.read ? w_read : 0;
     host.ctx = &ctx;
     host.game = game;
     /* Boot compares the manifest too, so WinHTTP is loaded either way.
-       A missing winhttp.dll leaves the button on Update. */
+       A missing winhttp.dll leaves the button on Unreachable. */
     if (load_http(&ctx, load, proc) != 0) host.fetch = w_nofetch;
-    return upd_run(&host, mode);
+    /* 2 is the settings toggle. It only refreshes the spam list. */
+    if (mode == 2) {
+        spam_boot(&host, spam, 0);
+        return 0;
+    }
+    {
+        int rc = upd_run(&host, mode);
+        /* A missed list must not fail the update check. */
+        if (mode == 0) {
+            spam_boot(&host, spam, 1);
+            res_boot(&host);
+        }
+        return rc;
+    }
 }
 
 /* The click asks Steam to launch app 222880 again. A child of this

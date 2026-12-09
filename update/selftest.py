@@ -291,7 +291,10 @@ def main():
         raise SystemExit("staged update renamed the live dll")
 
     game, www = prepare("boot-idle")
-    boot(game, www, "idle", 0)
+    boot(game, www, "down", 0)
+
+    game, www = prepare("click-down")
+    check(game, www, "down", 0, 0)
 
     game, www = prepare("boot-same")
     write_case(www, label, version, blob)
@@ -378,6 +381,20 @@ def main():
     check(game, www, "same", 0, 0)
     if (game / "html" / "announcements.js").read_text() != 'window.ANNOUNCEMENTS_RAW="old";\n':
         raise SystemExit("bad news signature replaced the posts")
+
+    game, www = prepare("res")
+    res_zip = finish([
+        local("bin/client.dll", dll),
+        local("html/news_home.html", html),
+        local("custom/insfix/resource/ui/gameui/basemodpanel.res", b"menu-res"),
+        local("custom/insfix/resource/ui/gameui/options.res", b"options-res"),
+    ])
+    write_case(www, label, version + 1, res_zip)
+    check(game, www, "ready", 1, 1)
+    menu_res = game / "custom" / "insfix" / "resource" / "ui" / "gameui" / "basemodpanel.res"
+    opt_res = game / "custom" / "insfix" / "resource" / "ui" / "gameui" / "options.res"
+    if menu_res.read_bytes() != b"menu-res" or opt_res.read_bytes() != b"options-res":
+        raise SystemExit("settings resources were not installed")
 
     print("selftest ok")
 

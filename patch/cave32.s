@@ -4,7 +4,9 @@
 # when the master returns nothing. Coop and multiplayer read that one list.
 # Opening a page builds that page from the saved rows, including after an
 # empty refresh cleared the other page. Coming back from a match asks Steam
-# once. An empty answer puts the saved list back on the page that was just
+# once. A full master update waits 30 seconds of curtime. Inside that window
+# the saved rows are painted and the one-at-a-time ping restarts. An empty
+# answer puts the saved list back on the page that was just
 # cleared, then pings that page's servers one at a time. A finished reply
 # keeps servers the reply did not include. Both pages order the rows on
 # screen with the game's own column comparison, reading the saved ping,
@@ -19,6 +21,13 @@
 # The player range, gamemode, password, official, and mod
 # checks use the saved rows, on both pages. A server hidden only by one of
 # those checks comes back when the check includes it.
+# The status line's first number is the visible vector length. The second
+# is the master total. Item records are not changed to produce it.
+# The InsFix setting can hide spam servers. The choice is one byte in
+# cfg/insfix_spam.cfg, 0 or 1. A missing file is on. While it is on,
+# addresses from the last list are left out of the menu page and are not
+# constructed in the browser. Turning it off stops that immediately.
+# An empty list hides nothing.
 #
 # Addresses are preferred image VAs. Every one of them is reached with a
 # relative call or with "call / pop / add delta", so a rebase of client.dll
@@ -32,6 +41,26 @@
 .equ REFRESH,  0x102214f0
 .equ RULES,    0x102409b0
 .equ STRICMP,  0x103df230
+.equ STRCMP,   0x103df1d0
+.equ FINDCHILD, 0x103f5560
+# DialogListButton stores its choices in a vector at button+0x264.
+# A click divides by the count, so an empty list crashes. LISTADD appends
+# one 0x34-byte choice. STRSET copies a C string into one of its fields.
+# SETIDX compares the label and only when button+0x208 is 3. The command
+# lives at choice+0x20. STRGET returns that C string. ROWTEXT is the row's
+# ApplySchemeSettings, which paints the label for the index at +0x260.
+.equ LISTADD,  0x10215f20
+.equ STRSET,   0x103e4ae0
+.equ STRGET,   0x103e4c80
+.equ SETIDX,   0x10216d40
+.equ ROWTEXT,  0x10216480
+# 0x103fe870 is IVPanel::SetVisible. 0x103fe600 only flips bit 0x1000
+# at panel+0x64 and never touches the vpanel, so a call to it alone
+# leaves the current settings page on screen.
+.equ SETDRAW,  0x103fe870
+.equ SETFLAG,  0x103fe600
+.equ UIGET,    0x1020abb0
+.equ PAGEGET,  0x103f29f0
 .equ MALLOC,   0x101637d0
 .equ CTOR,     0x1023d100
 .equ ITEMCOPY, 0x1023f330
@@ -50,6 +79,8 @@
 # Ins2ClientStats. Lifetime ints live here after RequestCurrentStats.
 # +0x60 is 1 once those ints are the stored Steam totals.
 .equ STATS_OBJ, 0x10736740
+# NWI summary table. The menu model uses tier and rank from a row here.
+.equ STATS_TAB, 0x107365e8
 
 .equ IAT_VFREE, 0x10497004
 .equ IAT_VALLOC, 0x10497008
@@ -385,14 +416,10 @@ sm_loop:
     call bind_get
     test edx, edx
     jnz sm_next
-    # A reply still in flight has cleared F_SEEN on the saved table and
-    # set it again only for servers that answered. Building the others
-    # puts a down server back on screen, including after a tab change.
-    cmp byte ptr [ebx + state - vars], 1
-    jne sm_gate
-    test dword ptr [edi + O_FLAGS], F_SEEN
-    jz sm_next
-sm_gate:
+    # The page being refreshed keeps the saved rows the reply has not
+    # reconfirmed. Closing the menu does not finish that reply, so those
+    # rows are built without waiting for F_SEEN. An arrival that already
+    # has a widget updates it.
     # A tagged row the open filters reject never gets a panel. An untagged
     # row still does: the rules query is issued on that entry.
     call open_reject
@@ -413,10 +440,10 @@ sm_done:
     ret
 
 # ebx = vars. Put the saved servers on the current page when its visible
-# list is empty. Widgets already on the page are kept. A reply that is
-# delivering rows is left alone, and so is a page that is not the one
-# being refreshed. eax = 1 when the page is showing rows or was just
-# rebuilt. eax = 0 when the caller should try again. Preserves ebx.
+# list is empty. Widgets already on the page are kept. A reply still
+# delivering rows on this list waits. refreshing may still be the old
+# list. eax = 1 when the page is showing rows or was just rebuilt.
+# eax = 0 when the caller should try again. Preserves ebx.
 restore_paint:
     push esi
     push edi
@@ -432,7 +459,7 @@ restore_paint:
     test eax, eax
     jz rp_page
     cmp esi, eax
-    jne rp_later
+    jne rp_page
     cmp byte ptr [ebx + state - vars], 1
     jne rp_page
     cmp dword ptr [ebx + responded - vars], 0
@@ -553,7 +580,7 @@ ep_decide:
 ep_busy:
     mov eax, [ebx + list - vars]
     cmp eax, [ebx + refreshing - vars]
-    jne ep_paint
+    jne ep_owner
     cmp dword ptr [ebx + responded - vars], 0
     jg ep_one
 ep_paint:
@@ -616,6 +643,27 @@ ep_one:
 ep_busy_ret:
     mov eax, 1
     jmp ep_out
+# state is 1 and this list is not refreshing. If no held page owns that
+# pointer, the owner is gone. Do not read refreshing.
+ep_owner:
+    mov eax, [ebx + refreshing - vars]
+    mov edx, [ebx + held1 - vars]
+    test edx, edx
+    jz ep_own2
+    cmp eax, [edx + 0x3e8]
+    je ep_paint
+ep_own2:
+    mov edx, [ebx + held2 - vars]
+    test edx, edx
+    jz ep_gone
+    cmp eax, [edx + 0x3e8]
+    je ep_paint
+ep_gone:
+    mov byte ptr [ebx + state - vars], 2
+    call stop_ping
+    mov byte ptr [ebx + ping_on - vars], 1
+    mov dword ptr [ebx + ping_at - vars], 0
+    jmp ep_paint2
 ep_out:
     pop ebp
     pop edi
@@ -633,6 +681,17 @@ prepare:
     mov edi, ecx
     call base
     mov ebx, eax
+    # FILTERBUILD asks Steam for mm/playlist:<this name>, not every server.
+    # compact reads the copy. The page pointer stays in edi.
+    push edi
+    lea esi, [edi + 0x2d5]
+    lea edi, [ebx + req_pl - vars]
+    mov ecx, 64
+    call copy_cap
+    pop edi
+    cmp byte ptr [ebx + req_pl - vars], 0
+    setne al
+    mov [ebx + req_scoped - vars], al
     mov ecx, edi
     call adopt_page
     mov eax, [ebx + list - vars]
@@ -1842,19 +1901,90 @@ hr_leave:
     pop ebp
     ret 0x10
 
+# ebx = vars. eax = 1 unless the stamped delta is in [0, 30). Preserves
+# ebx, esi, edi, ebp.
+full_due:
+    call globals
+    test eax, eax
+    jz fdue_yes
+    cmp byte ptr [ebx + full_ok - vars], 0
+    je fdue_yes
+    movss xmm0, dword ptr [eax + 0xc]
+    ucomiss xmm0, dword ptr [ebx + full_time - vars]
+    jb fdue_yes
+    movss xmm1, xmm0
+    subss xmm1, dword ptr [ebx + full_time - vars]
+    ucomiss xmm1, dword ptr [ebx + full_gap - vars]
+    jb fdue_no
+fdue_yes:
+    mov eax, 1
+    jmp fdue_out
+fdue_no:
+    xor eax, eax
+fdue_out:
+    ret
+
+# ecx = page, ebx = vars. Paint the saved pool and arm one ping per tick.
+# Does not ask Steam or clear the list. Preserves ebx, esi, edi, ebp.
+soft_ping:
+    push esi
+    push edi
+    push ebp
+    call adopt_page
+    cmp byte ptr [ebx + cb_depth - vars], 0
+    jne sping_defer
+    call spawn_missing
+    mov ecx, [ebx + list - vars]
+    call rebuild_visible
+    jmp sping_arm
+sping_defer:
+    mov byte ptr [ebx + need_paint - vars], 1
+sping_arm:
+    call stop_ping
+    mov byte ptr [ebx + ping_on - vars], 1
+    mov dword ptr [ebx + ping_at - vars], 0
+    mov byte ptr [ebx + state - vars], 2
+    pop ebp
+    pop edi
+    pop esi
+    ret
+
 # --- master-request gates -------------------------------------------------
+# Full master updates wait 30 seconds. full_ok is 0 until hook_req stamps
+# curtime, so a stored 0.0 does not skip the first request.
 .globl hook_refresh
 hook_refresh:
     call base
     cmp byte ptr [esi + 0x2d5], 0
     je hr_go
     cmp byte ptr [eax + state - vars], 1
-    je hr_abort
+    je hr_inflight
+    push ebx
+    mov ebx, eax
+    cmp dword ptr [ebx + count - vars], 0
+    jle hr_full
+    call full_due
+    test eax, eax
+    jnz hr_full
+    mov ecx, esi
+    call soft_ping
+    pop ebx
+    jmp hr_abort
+hr_full:
+    pop ebx
     mov ecx, esi
     call prepare
 hr_go:
     mov ecx, [esi + 0x3e8]
     jmp R_CLEAR
+hr_inflight:
+    mov ecx, [esi + 0x3e8]
+    cmp ecx, [eax + refreshing - vars]
+    je hr_abort
+    push ebx
+    mov ecx, esi
+    call ensure_page
+    pop ebx
 hr_abort:
     pop esi
     mov esp, ebp
@@ -1868,6 +1998,19 @@ hook_filter:
     call base
     cmp byte ptr [eax + state - vars], 0
     jne hf_local
+    push ebx
+    mov ebx, eax
+    cmp dword ptr [ebx + count - vars], 0
+    jle hf_full
+    call full_due
+    test eax, eax
+    jnz hf_full
+    mov ecx, edi
+    call soft_ping
+    pop ebx
+    jmp hf_done
+hf_full:
+    pop ebx
     mov ecx, edi
     call prepare
 hf_go:
@@ -1908,6 +2051,19 @@ hook_playlist:
     call base
     cmp byte ptr [eax + state - vars], 0
     jne hp_local
+    push ebx
+    mov ebx, eax
+    cmp dword ptr [ebx + count - vars], 0
+    jle hp_full
+    call full_due
+    test eax, eax
+    jnz hp_full
+    mov ecx, edi
+    call soft_ping
+    pop ebx
+    jmp hp_done
+hp_full:
+    pop ebx
     mov ecx, edi
     call prepare
 hp_go:
@@ -1995,6 +2151,14 @@ hook_req:
     call base
     dec byte ptr [eax + in_req - vars]
     mov ebx, eax
+    # esi is the list. globals leaves it. A null globals keeps the old stamp.
+    call globals
+    test eax, eax
+    jz hrq_keep
+    mov eax, [eax + 0xc]
+    mov [ebx + full_time - vars], eax
+    mov byte ptr [ebx + full_ok - vars], 1
+hrq_keep:
     # No server arrived. Put the saved list on this page now. A later real
     # reply removes those stand-ins. A refused reply leaves them.
     cmp dword ptr [ebx + responded - vars], 0
@@ -3311,10 +3475,14 @@ rv_scanned:
     mov eax, [ebp - 4]
     cmp eax, [ebx + refreshing - vars]
     jne rv_foreign_spawn
-    # No row has arrived. The page was cleared for the request, so the
-    # saved servers have to be built now. A real reply still keeps the
-    # rows Steam is delivering.
+    # A reply that already has rows on screen keeps them. An empty list is
+    # the reopen after the clear: build the saved servers the reply has
+    # not reconfirmed. The other page's widgets are what made this look
+    # like a foreign list.
     cmp dword ptr [ebx + responded - vars], 0
+    jle rv_foreign_spawn
+    mov eax, [ebp - 8]
+    cmp dword ptr [eax + 0xc], 0
     jg rv_foreign_leave
 rv_foreign_spawn:
     cmp byte ptr [ebx + cb_depth - vars], 0
@@ -3339,14 +3507,17 @@ rv_foreign_leave:
     jmp rv_pop
 rv_owned:
     # During the reply, a row we want whose widget is not ready stays out of
-    # this rebuild. Cutting the vector now would drop it until the reply
-    # ends. The finish pass still rebuilds from the rows that resolve.
+    # this rebuild. Cutting a list that already has rows would drop one
+    # until the reply ends. An empty list has nothing to drop, so the rows
+    # that are ready go back on it.
     cmp byte ptr [ebx + state - vars], 1
     jne rv_bound
     mov eax, [ebp - 20]
     cmp eax, [ebp - 16]
     je rv_bound
-    jmp rv_foreign_leave
+    mov eax, [ebp - 8]
+    cmp dword ptr [eax + 0xc], 0
+    jg rv_foreign_leave
 rv_bound:
     cmp dword ptr [ebp - 16], 0
     jg rv_fill
@@ -3414,9 +3585,14 @@ rv_out:
     call hide_outside
     pop ecx
     # settle_fill lays out on a timer. Every other rebuild lays out now.
+    # The status line is written after that, from the vector just built.
+    # The call at the start of RefreshComplete still sees the old rows.
     cmp byte ptr [ebx + no_lay - vars], 0
-    jne rv_pop
+    jne rv_status
     call layout_now
+rv_status:
+    mov ecx, [ebp - 4]
+    call POSTRULE
 rv_pop:
     mov esp, ebp
     pop ebp
@@ -3915,6 +4091,8 @@ so_order:
     call hide_outside
     mov ecx, [esi + 0x194]
     call layout_now
+    mov ecx, esi
+    call POSTRULE
 so_idle:
     pop ebp
     pop edi
@@ -4198,6 +4376,16 @@ hook_alloc:
     mov esi, [eax + 8]
     test esi, esi
     jz ha_build
+    # Drop a listed address before it is recorded. Count it anyway so an
+    # all-spam reply does not look empty and restore the saved list.
+    lea_va ecx, spam_state
+    push ecx
+    mov eax, [esi + 4]
+    push eax
+    call spam_hit
+    add esp, 8
+    test eax, eax
+    jnz ha_spam
     call note_item
     call ha_aim
     test edi, edi
@@ -4210,7 +4398,21 @@ hook_alloc:
     jz ha_new
     call bind_get
     test edx, edx
-    jnz ha_skip
+    jz ha_new
+    # This reply found the stand-in already on the page. Copy the live item
+    # onto that widget and do not construct a second row. ITEMCOPY pops the
+    # item pointer.
+    push esi
+    push edi
+    push edx
+    push esi
+    mov ecx, edx
+    call ITEMCOPY
+    pop edx
+    pop edi
+    pop esi
+    call capture_om
+    jmp ha_skip
 ha_new:
     test dword ptr [edi + O_FLAGS], F_PL
     jz ha_build
@@ -4231,6 +4433,13 @@ ha_build:
     pop ebx
     push 0x218
     jmp 0x10240285
+ha_spam:
+    inc dword ptr [ebx + responded - vars]
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    jmp 0x10240345
 ha_skip:
     # A constructed row is counted from hook_sr. A recorded row that never
     # reaches it still arrived, so the reply is not treated as empty and the
@@ -4828,6 +5037,183 @@ hook_done:
     pop esi
     ret
 
+.equ SNW, 0x103deb20
+.equ CONSTRUCT, 0x100e6540
+.equ FMTD, 0x105316ac
+.equ TOK_REQ, 0x1058b9dc
+.equ TOK_DONE, 0x1058ba00
+.equ LOCALE, 0x1075bd58
+
+# ecx = server list. Writes the status label and returns to the caller.
+# The same early exits as the game: no request, or no label, and it does
+# nothing. A progress string already stored on the list is shown as-is.
+# Otherwise the first number is the visible vector length and the second
+# is the master total. A nested call, from inside the label update, returns
+# without writing. Preserves ebx, esi, edi, ebp.
+write_status:
+    push ebx
+    push esi
+    push edi
+    push ebp
+    lea_va eax, post_busy
+    cmp byte ptr [eax], 0
+    jne ws_out
+    mov byte ptr [eax], 1
+    test ecx, ecx
+    jz ws_clear
+    mov esi, ecx
+    cmp dword ptr [esi + 0x1d8], 0
+    je ws_clear
+    mov ecx, [esi + 0x198]
+    test ecx, ecx
+    jz ws_clear
+    cmp word ptr [esi + 0x1f4], 0
+    je ws_nums
+    mov eax, [ecx]
+    push 0
+    lea edx, [esi + 0x1f4]
+    push edx
+    call dword ptr [eax + 0x34c]
+    jmp ws_clear
+ws_nums:
+    xor ebx, ebx
+    mov eax, [esi + 0x194]
+    test eax, eax
+    jz ws_store
+    mov ebx, [eax + 0x1c0]
+    test ebx, ebx
+    jns ws_store
+    xor ebx, ebx
+ws_store:
+    movzx edi, word ptr [esi + 0x1b2]
+    lea_va eax, post_left
+    mov [eax], ebx
+    lea_va eax, post_right
+    mov [eax], edi
+    lea_va eax, post_req
+    mov byte ptr [eax], 0
+    lea_va eax, STEAM
+    mov eax, [eax]
+    test eax, eax
+    jz ws_tok
+    mov ecx, [eax + 0x1c]
+    test ecx, ecx
+    jz ws_tok
+    mov eax, [ecx]
+    test eax, eax
+    jz ws_tok
+    push dword ptr [esi + 0x1d8]
+    mov eax, [eax + 0x28]
+    call eax
+    test al, al
+    jz ws_tok
+    lea_va eax, post_req
+    mov byte ptr [eax], 1
+ws_tok:
+    lea_va ecx, LOCALE
+    mov ecx, [ecx]
+    test ecx, ecx
+    jz ws_clear
+    lea_va edx, TOK_DONE
+    lea_va eax, post_req
+    cmp byte ptr [eax], 0
+    je ws_find
+    lea_va edx, TOK_REQ
+ws_find:
+    push edx
+    mov eax, [ecx]
+    call dword ptr [eax + 0x2c]
+    test eax, eax
+    jz ws_clear
+    lea_va ecx, post_fmt
+    mov [ecx], eax
+    lea_va eax, post_left
+    push dword ptr [eax]
+    lea_va eax, FMTD
+    push eax
+    push 8
+    lea_va eax, post_a
+    push eax
+    lea_va eax, SNW
+    call eax
+    add esp, 16
+    lea_va eax, post_right
+    push dword ptr [eax]
+    lea_va eax, FMTD
+    push eax
+    push 8
+    lea_va eax, post_b
+    push eax
+    lea_va eax, SNW
+    call eax
+    add esp, 16
+    lea_va eax, post_line
+    mov word ptr [eax], 0
+    lea_va eax, post_b
+    push eax
+    lea_va eax, post_a
+    push eax
+    push 2
+    lea_va eax, post_fmt
+    push dword ptr [eax]
+    push 0x100
+    lea_va eax, post_line
+    push eax
+    lea_va eax, LOCALE
+    push dword ptr [eax]
+    lea_va eax, CONSTRUCT
+    call eax
+    add esp, 28
+    mov ecx, [esi + 0x198]
+    test ecx, ecx
+    jz ws_clear
+    mov eax, [ecx]
+    test eax, eax
+    jz ws_clear
+    push 0
+    lea_va edx, post_line
+    push edx
+    call dword ptr [eax + 0x34c]
+ws_clear:
+    lea_va eax, post_busy
+    mov byte ptr [eax], 0
+ws_out:
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
+# Replaces the status function. Callers still use call, and ret goes back
+# to them. The original body is not entered.
+.globl hook_post
+hook_post:
+    call write_status
+    ret
+
+# ebx = vars. eax = 1 when a saved row has F_SEEN. Preserves esi, edi, ebp.
+any_seen:
+    push esi
+    push edi
+    xor esi, esi
+seen_loop:
+    cmp esi, [ebx + count - vars]
+    jge seen_no
+    imul edi, esi, ESIZE
+    test dword ptr [ebx + edi + tab - vars + O_FLAGS], F_SEEN
+    jnz seen_yes
+    inc esi
+    jmp seen_loop
+seen_yes:
+    mov eax, 1
+    jmp seen_out
+seen_no:
+    xor eax, eax
+seen_out:
+    pop edi
+    pop esi
+    ret
+
 # --- refresh finished -----------------------------------------------------
 # The stolen `push imm32` has a HIGHLOW relocation. build.py turns that
 # relocation into padding. If it stays, a rebased DLL adds the load delta
@@ -4856,6 +5242,10 @@ hook_complete:
     mov byte ptr [ebx + in_list - vars], 0
     cmp dword ptr [ebx + responded - vars], 0
     jle hc_empty
+    # Spam increments responded and never sets F_SEEN. Keep the pool.
+    call any_seen
+    test eax, eax
+    jz hc_empty
     call compact
     call save_cache
     mov byte ptr [ebx + state - vars], 2
@@ -4902,16 +5292,106 @@ hc_end:
     jz hc_ret
     mov byte ptr [ebx + need_paint - vars], 0
 hc_ret:
+    lea ecx, [esi - 0x188]
+    call POSTRULE
     pop ebp
     pop edi
     pop ebx
     pop esi
     ret 8
 
+# ecx = server playlist, edx = mode. eax = 1 when a miss should drop the
+# row. The page name is the one prepare copied. A row with no playlist is
+# not another mode's server, so a miss still drops it. ebx = vars.
+# Preserves ebx, esi, edi, ebp.
+req_covers:
+    push ebx
+    push esi
+    push edi
+    push ebp
+    mov ebp, esp
+    sub esp, 8
+    mov edi, ecx
+    mov [ebp - 4], edx
+    cmp byte ptr [edi], 0
+    jz rq_yes
+    lea esi, [ebx + req_pl - vars]
+    push esi
+    lea_va eax, s_all
+    push eax
+    call STRICMP
+    add esp, 8
+    test eax, eax
+    jz rq_coop
+    lea esi, [ebx + req_pl - vars]
+    push esi
+    lea_va eax, s_pvp
+    push eax
+    call STRICMP
+    add esp, 8
+    test eax, eax
+    jnz rq_exact
+    lea_va eax, s_sus
+    call ms_is
+    jz rq_yes
+    lea_va eax, s_tac
+    call ms_is
+    jz rq_yes
+    lea_va eax, s_comp
+    call ms_is
+    jz rq_yes
+    lea_va eax, s_custom
+    call ms_is
+    jnz rq_no
+    mov ecx, [ebp - 4]
+    test ecx, ecx
+    jz rq_yes
+    cmp byte ptr [ecx], 0
+    jz rq_yes
+    call mode_is_coop
+    test eax, eax
+    jnz rq_no
+    jmp rq_yes
+rq_coop:
+    lea_va eax, s_conq
+    call ms_is
+    jz rq_yes
+    lea_va eax, s_coop
+    call ms_is
+    jz rq_yes
+    lea_va eax, s_hard
+    call ms_is
+    jz rq_yes
+    lea_va eax, s_elite
+    call ms_is
+    jz rq_yes
+    jmp rq_no
+rq_exact:
+    lea esi, [ebx + req_pl - vars]
+    push edi
+    push esi
+    call STRICMP
+    add esp, 8
+    test eax, eax
+    jnz rq_no
+rq_yes:
+    mov eax, 1
+    jmp rq_out
+rq_no:
+    xor eax, eax
+rq_out:
+    mov esp, ebp
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
 # ebx = vars. A finished reply keeps every server that answered. A server
-# that did not answer is down: both pages read this one table, and the
-# request was not limited to the open playlist. An empty reply does not
-# call this. The rules queue is rebuilt from what remains. The cap stays 512.
+# the open playlist did not ask for stays: the master filter is
+# mm/playlist:<page name>, so a PvP reply never returns coop. An empty
+# reply does not call this. The rules queue is rebuilt from what remains.
+# The cap stays 512.
 compact:
     push esi
     push edi
@@ -4925,6 +5405,14 @@ cp_pack:
     lea edi, [ebx + edi + tab - vars]
     test dword ptr [edi + O_FLAGS], F_SEEN
     jnz cp_keep
+    cmp byte ptr [ebx + req_scoped - vars], 0
+    je cp_drop
+    lea ecx, [edi + O_PL]
+    lea edx, [edi + O_MODE]
+    call req_covers
+    test eax, eax
+    jz cp_keep
+cp_drop:
     mov dword ptr [edi + O_ENTRY], 0
     mov dword ptr [edi + O_HANDLE], 0
     mov dword ptr [edi + O_PANEL], 0
@@ -5257,8 +5745,7 @@ save_cache:
     call write_body
     push ebp
     call_iat IAT_CLOSE
-    # The main-menu page reads this snapshot. A failed cache write skips it.
-    call js_from_table
+    # The menu page keeps its own table. This pool is one playlist's reply.
 sv_end:
     pop ebp
     pop edi
@@ -6081,6 +6568,9 @@ menu_cancel:
     call base
     mov ebx, eax
     mov byte ptr [ebx + mq_stop - vars], 1
+    # A refresh still waiting on Steam must not compact the menu table
+    # when this browser request finishes the menu callback.
+    mov byte ptr [ebx + mq_pend - vars], 0
     call menu_release
     cmp byte ptr [ebx + js_once - vars], 0
     je mc_out
@@ -6515,9 +7005,9 @@ fpr_out:
     pop esi
     ret
 
-# Read Steam favorites again and rewrite the menu file from the same table
-# that last published it. A missing matchmaking interface leaves the old
-# list alone. ebx = vars. Preserves ebx, esi, edi, ebp.
+# Read Steam favorites again and rewrite the menu file from the menu table.
+# The browser pool is not that list. A missing matchmaking interface leaves
+# the old list alone. ebx = vars. Preserves ebx, esi, edi, ebp.
 fav_sync:
     push esi
     push edi
@@ -6530,16 +7020,6 @@ fav_sync:
     call fav_load
     call fav_prune
     call fav_seed
-    cmp byte ptr [ebx + js_menu - vars], 0
-    je fsy_browser
-    call menu_flush
-    jmp fsy_out
-fsy_browser:
-    cmp dword ptr [ebx + count - vars], 0
-    je fsy_menu
-    call js_from_table
-    jmp fsy_out
-fsy_menu:
     call menu_flush
 fsy_out:
     pop ebp
@@ -6686,44 +7166,70 @@ upd_call:
     push ebp
     mov ebx, eax
     cld
-    sub esp, 44
+    # imp is ten pointers at esp+16. mode and the spam table sit in front.
+    sub esp, 56
     lea_va eax, IAT_LOADLIB
     mov eax, [eax]
-    mov [esp + 8], eax
+    mov [esp + 16], eax
     lea_va eax, IAT_GETPROC
     mov eax, [eax]
-    mov [esp + 12], eax
+    mov [esp + 20], eax
     lea_va eax, IAT_VALLOC
     mov eax, [eax]
-    mov [esp + 16], eax
+    mov [esp + 24], eax
     lea_va eax, IAT_VFREE
     mov eax, [eax]
-    mov [esp + 20], eax
+    mov [esp + 28], eax
     lea_va eax, IAT_GETMOD
     mov eax, [eax]
-    mov [esp + 24], eax
+    mov [esp + 32], eax
     lea_va eax, IAT_MODNAME
     mov eax, [eax]
-    mov [esp + 28], eax
+    mov [esp + 36], eax
     lea_va eax, IAT_CREATE
     mov eax, [eax]
-    mov [esp + 32], eax
+    mov [esp + 40], eax
     lea_va eax, IAT_WRITE
     mov eax, [eax]
-    mov [esp + 36], eax
+    mov [esp + 44], eax
     lea_va eax, IAT_CLOSE
     mov eax, [eax]
-    mov [esp + 40], eax
-    lea eax, [esp + 8]
+    mov [esp + 48], eax
+    lea_va eax, IAT_READ
+    mov eax, [eax]
+    mov [esp + 52], eax
+    lea eax, [esp + 16]
     mov [esp], eax
     mov [esp + 4], ebx
+    lea_va eax, spam_state
+    mov [esp + 8], eax
     call upd_go
-    add esp, 44
+    add esp, 56
     pop ebp
     pop edi
     pop esi
     pop ebx
     ret
+
+# stdcall thread proc. One pointer argument, ret 4. Boot must not run on
+# the menu thread: WinHTTP waits out its timeouts there, and the frame
+# that draws the menu character never finishes.
+boot_worker:
+    push ebx
+    push esi
+    push edi
+    push ebp
+    xor eax, eax
+    call upd_call
+    call base
+    mov ebx, eax
+    mov byte ptr [ebx + upd_busy - vars], 0
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    xor eax, eax
+    ret 4
 
 # stdcall thread proc. One pointer argument, ret 4. upd_call does the
 # check on this thread so the menu thread can paint "Updating".
@@ -6744,11 +7250,31 @@ upd_worker:
     xor eax, eax
     ret 4
 
-# eax = 1 when CreateThread accepted the worker. Preserves ebx.
+# stdcall thread proc. Refreshes the spam list off the menu thread.
+spam_worker:
+    push ebx
+    push esi
+    push edi
+    push ebp
+    mov eax, 2
+    call upd_call
+    call base
+    mov ebx, eax
+    mov byte ptr [ebx + spam_busy - vars], 0
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    xor eax, eax
+    ret 4
+
+# eax = stdcall thread proc. eax = 1 when CreateThread accepted it.
+# Preserves ebx.
 upd_kick:
     push ebx
     push esi
     push edi
+    mov esi, eax
     lea_va ebx, s_k32
     push 0
     push 0
@@ -6767,15 +7293,13 @@ upd_kick:
     call eax
     test eax, eax
     jz kick_no
-    mov esi, eax
-    lea_va ebx, upd_worker
     push 0
     push 0
     push 0
-    push ebx
+    push esi
     push 0
     push 0
-    call esi
+    call eax
     test eax, eax
     jz kick_no
     mov eax, 1
@@ -6794,6 +7318,7 @@ upd_click:
     cmp byte ptr [ebx + upd_busy - vars], 0
     jne uc_out
     mov byte ptr [ebx + upd_busy - vars], 1
+    lea_va eax, upd_worker
     call upd_kick
     test eax, eax
     jnz uc_out
@@ -7001,8 +7526,16 @@ hu_filt:
     lea_va edi, s_filt
     call url_prefix
     test eax, eax
-    jz hu_fav
+    jz hu_reload
     call filt_apply
+    jmp hu_done
+hu_reload:
+    mov esi, [esp + 20]
+    lea_va edi, s_reload
+    call url_prefix
+    test eax, eax
+    jz hu_fav
+    call menu_refresh
     jmp hu_done
 hu_fav:
     mov esi, [esp + 20]
@@ -7050,6 +7583,13 @@ menu_note:
     push eax
     call menu_lookup
     pop eax
+    lea_va ecx, spam_state
+    push ecx
+    push eax
+    call spam_hit
+    add esp, 8
+    test eax, eax
+    jnz mn_drop
     cmp dword ptr [ebp + 0x94], 0
     jg mn_keep
     push esi
@@ -7113,9 +7653,13 @@ mn_fill:
     mov ecx, ebp
     call grab_mode
     pop edi
+    # A refresh uses this bit to tell new rows from the list it must keep
+    # until the reply finishes. The first query never compacts on it.
+    or dword ptr [edi + O_FLAGS], F_SEEN
     call menu_flush
     jmp mn_out
 mn_empty:
+mn_drop:
     cmp esi, -1
     je mn_out
     call menu_remove
@@ -7350,6 +7894,13 @@ mcp_have:
     jne mcp_leave
     mov byte ptr [ebx + mq_listed - vars], 1
     mov byte ptr [ebx + mq_done - vars], 1
+    cmp byte ptr [ebx + mq_pend - vars], 0
+    je mcp_flush
+    # No kept row leaves the previous menu table in place. A real reply
+    # drops only the rows this answer did not include.
+    mov byte ptr [ebx + mq_pend - vars], 0
+    call menu_compact_seen
+mcp_flush:
     call menu_flush
     mov dword ptr [ebx + mq_i - vars], 0
     call menu_rules_next
@@ -7460,6 +8011,123 @@ rad_leave:
     pop ebx
     ret
 
+# ebx = vars. A refresh that kept at least one row drops the rows this
+# answer did not include. No kept row leaves the previous table alone.
+# Preserves ebx, esi, edi, ebp.
+menu_compact_seen:
+    push esi
+    push edi
+    push ebp
+    xor esi, esi
+mcs_any:
+    cmp esi, [ebx + mcount - vars]
+    jge mcs_out
+    imul edi, esi, ESIZE
+    test dword ptr [ebx + edi + mtab - vars + O_FLAGS], F_SEEN
+    jnz mcs_pack
+    inc esi
+    jmp mcs_any
+mcs_pack:
+    xor esi, esi
+    xor ebp, ebp
+mcs_loop:
+    cmp esi, [ebx + mcount - vars]
+    jge mcs_done
+    imul edi, esi, ESIZE
+    lea edi, [ebx + edi + mtab - vars]
+    test dword ptr [edi + O_FLAGS], F_SEEN
+    jz mcs_step
+    cmp ebp, esi
+    je mcs_held
+    push esi
+    mov esi, edi
+    mov ecx, ESIZE
+    imul eax, ebp, ESIZE
+    lea edi, [ebx + eax + mtab - vars]
+    cld
+    rep movsb
+    pop esi
+mcs_held:
+    imul edi, ebp, ESIZE
+    lea edi, [ebx + edi + mtab - vars]
+    and dword ptr [edi + O_FLAGS], 0xffffffef
+    inc ebp
+mcs_step:
+    inc esi
+    jmp mcs_loop
+mcs_done:
+    mov [ebx + mcount - vars], ebp
+mcs_out:
+    pop ebp
+    pop edi
+    pop esi
+    ret
+
+# Ask Steam for the menu list again. The table stays until a row is kept,
+# and a refused reply publishes the previous list. Does not call menu_begin:
+# that zeros the table and flushes it before Steam answers. Preserves
+# ebx, esi, edi, ebp.
+menu_refresh:
+    push ebx
+    push esi
+    push edi
+    push ebp
+    call base
+    mov ebx, eax
+    cmp byte ptr [ebx + js_once - vars], 0
+    je mrf_out
+    cmp byte ptr [ebx + mq_depth - vars], 0
+    jne mrf_out
+    cmp byte ptr [ebx + mq_starting - vars], 0
+    jne mrf_out
+    cmp byte ptr [ebx + mq_pend - vars], 0
+    jne mrf_out
+    call menu_release
+    mov byte ptr [ebx + mq_stop - vars], 0
+    mov byte ptr [ebx + mq_listed - vars], 0
+    xor esi, esi
+mrf_clr:
+    cmp esi, [ebx + mcount - vars]
+    jge mrf_arm
+    imul edi, esi, ESIZE
+    and dword ptr [ebx + edi + mtab - vars + O_FLAGS], 0xffffffef
+    inc esi
+    jmp mrf_clr
+mrf_arm:
+    mov byte ptr [ebx + mq_pend - vars], 1
+    call menu_filters
+    mov esi, eax
+    lea_va eax, mfilt
+    mov [ebx + mfilt_base - vars], eax
+    mov byte ptr [ebx + mq_starting - vars], 1
+    call steam_iface
+    test eax, eax
+    jz mrf_fail
+    lea_va edx, menu_cb
+    push edx
+    push esi
+    lea edx, [ebx + mfilt_base - vars]
+    push edx
+    push 0x366a0
+    call dword ptr [eax]
+    mov byte ptr [ebx + mq_starting - vars], 0
+    cmp dword ptr [ebx + mq_handle - vars], 0
+    jne mrf_out
+    test eax, eax
+    jz mrf_fail
+    mov [ebx + mq_handle - vars], eax
+    jmp mrf_out
+mrf_fail:
+    mov byte ptr [ebx + mq_starting - vars], 0
+    mov byte ptr [ebx + mq_pend - vars], 0
+    mov byte ptr [ebx + mq_listed - vars], 1
+mrf_out:
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
 # First main-menu paint. One internet list, written to menu_servers.js as
 # answers arrive. The browser table is not used. ebx = vars.
 menu_begin:
@@ -7475,6 +8143,7 @@ menu_begin:
     mov byte ptr [ebx + mq_listed - vars], 0
     mov byte ptr [ebx + mq_rel - vars], 0
     mov byte ptr [ebx + mq_depth - vars], 0
+    mov byte ptr [ebx + mq_pend - vars], 0
     mov dword ptr [ebx + mcount - vars], 0
     mov dword ptr [ebx + mq_handle - vars], 0
     mov dword ptr [ebx + mq_query - vars], -1
@@ -7531,13 +8200,14 @@ mb_out:
     ret
 
 # Main-menu stats panel. The stock paint waits for the NWI summary and
-# then draws that record. That service answers 503, so the labels stay
-# at the layout default. This runs instead of the lookup. Steam's own
-# totals are already in Ins2ClientStats once byte +0x60 is set; those
-# are the numbers the next upload sends. Deaths, shots, munitions, and
-# rank are not Steam stats, so those fields stay 0. A panel that has
-# not finished RequestCurrentStats is left alone and tried on the next
-# paint. esi is the panel. The caller's edi is saved for the paint tail.
+# then draws that record, including the rank image on the menu model.
+# That service answers 503, so the labels stay at the layout default.
+# Steam totals fill the labels once byte +0x60 is set. Deaths, shots,
+# munitions, and rank are not Steam stats. A missing NWI row must not
+# write tier 0 into the rank image: that shows a black panel over the
+# character. The update check runs on boot_worker. Doing it here stalls
+# the frame on WinHTTP and the character never gets drawn. esi is the
+# panel. The caller's edi is saved for the paint tail.
 .globl hook_menu
 hook_menu:
     # One fresh internet list for the menu page. Last session's file has
@@ -7552,9 +8222,17 @@ hook_menu:
     call vm_install
     cmp byte ptr [ebx + upd_boot - vars], 0
     jne hm_upd_skip
+    cmp byte ptr [ebx + upd_busy - vars], 0
+    jne hm_upd_skip
     mov byte ptr [ebx + upd_boot - vars], 1
-    xor eax, eax
-    call upd_call
+    mov byte ptr [ebx + upd_busy - vars], 1
+    lea_va eax, boot_worker
+    call upd_kick
+    test eax, eax
+    jnz hm_upd_skip
+    # CreateThread failed. Try again on a later paint. Do not fetch here.
+    mov byte ptr [ebx + upd_boot - vars], 0
+    mov byte ptr [ebx + upd_busy - vars], 0
 hm_upd_skip:
     cmp byte ptr [ebx + js_once - vars], 0
     jne hm_js_skip
@@ -7567,10 +8245,19 @@ hm_js_skip:
     pop ecx
     pop eax
     cmp byte ptr [esi + 0x1b0], 0
-    jne menu_wait
+    jne menu_later
+    call nwi_lookup
+    test eax, eax
+    jnz menu_realrec
     lea_va eax, STATS_OBJ
     cmp byte ptr [eax + 0x60], 0
     je menu_wait
+    # No NWI row yet. Paint the Steam totals and leave the menu model
+    # alone. A zero tier makes that panel SetVisible over a black image.
+    lea_va ecx, menu_real
+    mov byte ptr [ecx], 0
+    lea_va ecx, menu_pending
+    mov byte ptr [ecx], 1
     push edi
     push ebx
     mov ebx, eax
@@ -7594,8 +8281,82 @@ hm_js_skip:
     pop ebx
     mov byte ptr [esi + 0x1b0], 1
     jmp 0x10226c6c
+menu_realrec:
+    mov edi, eax
+    lea_va eax, STATS_OBJ
+    cmp byte ptr [eax + 0x60], 0
+    je menu_real_go
+    mov ecx, [eax + 0x88]
+    mov [edi + 0x30], ecx
+    mov ecx, [eax + 0x168]
+    mov [edi + 0x10], ecx
+    mov ecx, [eax + 0xa4]
+    mov [edi + 0x2c], ecx
+    mov ecx, [eax + 0x184]
+    mov [edi + 0x0c], ecx
+menu_real_go:
+    lea_va eax, menu_real
+    mov byte ptr [eax], 1
+    lea_va eax, menu_pending
+    mov byte ptr [eax], 0
+    push edi
+    mov byte ptr [esi + 0x1b0], 1
+    jmp 0x10226c6c
+menu_later:
+    lea_va eax, menu_pending
+    cmp byte ptr [eax], 0
+    je menu_wait
+    cmp byte ptr [esi + 0x1b1], 0
+    je menu_wait
+    call nwi_lookup
+    test eax, eax
+    jz menu_wait
+    lea_va ecx, menu_pending
+    mov byte ptr [ecx], 0
+    jmp menu_realrec
 menu_wait:
     jmp 0x10226ee2
+
+# eax = the cached NWI row, or 0. esi, ebx, and ebp stay. The steam id
+# lands in the paint frame at [ebp-0x1c], which the tail does not use.
+nwi_lookup:
+    push ebx
+    push esi
+    lea_va eax, STEAM
+    mov eax, [eax]
+    test eax, eax
+    jz ml_none
+    mov ecx, [eax + 4]
+    test ecx, ecx
+    jz ml_none
+    lea edx, [ebp - 0x1c]
+    push edx
+    mov eax, [ecx]
+    call dword ptr [eax + 8]
+    lea eax, [ebp - 0x1c]
+    push eax
+    lea_va ecx, STATS_TAB
+    call 0x10279f80
+    jmp ml_out
+ml_none:
+    xor eax, eax
+ml_out:
+    pop esi
+    pop ebx
+    ret
+
+# The paint tail writes the row's tier into the rank image and then shows
+# it. A stand-in row has tier 0, so that image stays hidden and the score
+# upload is not sent. A real row runs the original six bytes.
+.globl hook_model
+hook_model:
+    lea_va eax, menu_real
+    cmp byte ptr [eax], 0
+    je hm_skip
+    mov edx, dword ptr [esi + 0x1a8]
+    jmp 0x10226ea0
+hm_skip:
+    jmp 0x10226ed3
 
 # Main-menu version label. Both paths meet with the ANSI text in the
 # 64-byte buffer at [ebp-0x60]: PatchVersion, then " CL%i" when
@@ -7992,6 +8753,572 @@ vm_iret:
     pop ebx
     ret
 
+# Options::OnCommand. BtnInsFix hides the settings body and shows the
+# toggle. SpamOff and SpamOn set the marker. SpamToggle still flips it.
+# Every other command shows that body again, hides the toggle, and runs
+# the original. The body is a page cached on the UI manager, parented
+# above Options, so the overlay cannot cover it. FindChild takes the
+# name and a recurse byte. Both are thiscall and pop their own arguments.
+# DialogListButton::OnKeyCodePressed cycles its choices and divides by
+# the count. An empty list is a divide by zero. Return before that.
+.globl hook_cycle
+hook_cycle:
+    mov eax, [ecx + 0x270]
+    test eax, eax
+    jz cy_empty
+    push ebp
+    mov ebp, esp
+    xor eax, eax
+    cmp dword ptr [ebp + 8], eax
+    jmp 0x102157c8
+cy_empty:
+    ret 4
+
+# GameSettings::OnCommand. SpamOff and SpamOn set the marker. SpamToggle
+# still flips it. Every other command replays the stolen prologue and
+# continues at push edi. The row lives on this page, so the command does
+# not reach Options::OnCommand.
+.globl hook_gs_cmd
+hook_gs_cmd:
+    push ebx
+    push esi
+    push edi
+    push ebp
+    mov ebp, [esp + 20]
+    test ebp, ebp
+    jz hg_pass
+    lea_va eax, s_cmd_off
+    push eax
+    push ebp
+    call STRCMP
+    add esp, 8
+    test eax, eax
+    jz hg_off
+    lea_va eax, s_cmd_on
+    push eax
+    push ebp
+    call STRCMP
+    add esp, 8
+    test eax, eax
+    jz hg_on
+    lea_va eax, s_spam_cmd
+    push eax
+    push ebp
+    call STRCMP
+    add esp, 8
+    test eax, eax
+    jz hg_spam
+hg_pass:
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    push ebp
+    mov ebp, esp
+    sub esp, 0x10
+    jmp 0x10211146
+hg_off:
+    xor edx, edx
+    jmp hg_set
+hg_on:
+    mov edx, 1
+hg_set:
+    call opt_set
+    jmp hg_done
+hg_spam:
+    call opt_flip
+hg_done:
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    xor eax, eax
+    ret 4
+
+# Read cfg/insfix_spam.cfg into spam_on. '0' is the only off. A missing
+# file, a short read, or any other byte is on. The path is built on the
+# stack. pathbuf belongs to the worker. Preserves ebx, esi, edi, ebp.
+mark_read:
+    push esi
+    push edi
+    push ebp
+    mov ebp, esp
+    sub esp, 1056
+    push 520
+    lea eax, [ebp - 1040]
+    push eax
+    push 0
+    call_iat IAT_MODNAME
+    test eax, eax
+    jz mr_on
+    # 520 wchars, and the suffix is 31 including the null.
+    cmp eax, 489
+    jae mr_on
+    lea edi, [ebp - 1040]
+    xor ecx, ecx
+    xor edx, edx
+mr_scan:
+    cmp ecx, eax
+    jae mr_cut
+    cmp word ptr [edi + ecx * 2], 0x5c
+    jne mr_sl2
+    mov edx, ecx
+mr_sl2:
+    cmp word ptr [edi + ecx * 2], 0x2f
+    jne mr_nx
+    mov edx, ecx
+mr_nx:
+    inc ecx
+    jmp mr_scan
+mr_cut:
+    inc edx
+    lea edi, [edi + edx * 2]
+    lea_va esi, s_mark
+    mov ecx, 40
+mr_app:
+    mov ax, [esi]
+    mov [edi], ax
+    test ax, ax
+    jz mr_open
+    add esi, 2
+    add edi, 2
+    dec ecx
+    jnz mr_app
+    mov word ptr [edi], 0
+mr_open:
+    push 0
+    push 0x80
+    push 3
+    push 0
+    push 1
+    push 0x80000000
+    lea eax, [ebp - 1040]
+    push eax
+    call_iat IAT_CREATE
+    cmp eax, -1
+    je mr_on
+    mov esi, eax
+    mov dword ptr [ebp - 1044], 0
+    mov byte ptr [ebp - 1048], 0
+    push 0
+    lea eax, [ebp - 1044]
+    push eax
+    push 1
+    lea eax, [ebp - 1048]
+    push eax
+    push esi
+    call_iat IAT_READ
+    push esi
+    call_iat IAT_CLOSE
+    cmp dword ptr [ebp - 1044], 0
+    je mr_on
+    cmp byte ptr [ebp - 1048], 0x30
+    jne mr_on
+    xor edx, edx
+    jmp mr_store
+mr_on:
+    mov edx, 1
+mr_store:
+    lea_va eax, spam_on
+    mov dword ptr [eax], edx
+    mov esp, ebp
+    pop ebp
+    pop edi
+    pop esi
+    ret
+
+# GameSettings::ApplySchemeSettings, at the call that loads the footer.
+# esi is still the page. That call's result is stored over esi, and the
+# epilogue only pops the caller's saved esi, so the hook cannot run there.
+# The res list is already filled and its first choice is Disable. Replay
+# the stolen call and continue at mov ecx, eax.
+.globl hook_gs_sync
+hook_gs_sync:
+    call mark_read
+    push esi
+    lea_va eax, s_spam_row
+    push 1
+    push eax
+    mov ecx, [esp + 8]
+    call FINDCHILD
+    call opt_rows
+    pop esi
+    call 0x1020abb0
+    jmp 0x1021107e
+
+.globl hook_opt
+hook_opt:
+    push ebx
+    push esi
+    push edi
+    push ebp
+    mov ebx, ecx
+    mov ebp, [esp + 20]
+    test ebp, ebp
+    jz ho_pass
+    lea_va eax, s_btn_ins
+    push eax
+    push ebp
+    call STRCMP
+    add esp, 8
+    test eax, eax
+    jz ho_page
+    lea_va eax, s_spam_cmd
+    push eax
+    push ebp
+    call STRCMP
+    add esp, 8
+    test eax, eax
+    jz ho_spam
+    lea_va eax, s_cmd_off
+    push eax
+    push ebp
+    call STRCMP
+    add esp, 8
+    test eax, eax
+    jz ho_off
+    lea_va eax, s_cmd_on
+    push eax
+    push ebp
+    call STRCMP
+    add esp, 8
+    test eax, eax
+    jz ho_on
+    mov edx, 1
+    call opt_page
+    xor edx, edx
+    call opt_apply
+ho_pass:
+    mov ecx, ebx
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    push ebp
+    mov ebp, esp
+    push esi
+    mov esi, ecx
+    jmp 0x10225b86
+ho_page:
+    xor edx, edx
+    call opt_page
+    mov edx, 1
+    call opt_apply
+    jmp ho_done
+ho_off:
+    xor edx, edx
+    jmp ho_set
+ho_on:
+    mov edx, 1
+ho_set:
+    call opt_set
+    jmp ho_refresh
+ho_spam:
+    call opt_flip
+ho_refresh:
+    xor edx, edx
+    call opt_page
+    mov edx, 1
+    call opt_apply
+ho_done:
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    xor eax, eax
+    ret 4
+
+# edx = 0 hides the five settings bodies, 1 shows them. Empty slots are
+# handle -1 and resolve to no panel. Preserves ebx, esi, edi, ebp.
+opt_page:
+    push ebx
+    push esi
+    push edi
+    mov edi, edx
+    call UIGET
+    test eax, eax
+    jz op_out
+    mov ebx, eax
+    mov ecx, 1
+    call opt_one
+    mov ecx, 6
+    call opt_one
+    mov ecx, 7
+    call opt_one
+    mov ecx, 8
+    call opt_one
+    mov ecx, 0xc
+    call opt_one
+op_out:
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
+# ebx = UI manager, ecx = page id, edi = visible byte.
+# Preserves ebx, esi, edi, ebp.
+opt_one:
+    add ecx, 0x68
+    lea ecx, [ebx + ecx * 4]
+    call PAGEGET
+    test eax, eax
+    jz oo_ret
+    mov ecx, eax
+    mov edx, edi
+    call opt_both
+oo_ret:
+    ret
+
+# edx = 1 shows the InsFix controls, 0 hides them. ebx = options panel.
+# Preserves ebx, esi, edi, ebp.
+opt_apply:
+    push esi
+    push edi
+    mov edi, edx
+    lea_va esi, s_if_cover
+    call opt_child
+    mov edx, edi
+    call opt_vis
+    lea_va esi, s_if_title
+    call opt_child
+    mov edx, edi
+    call opt_vis
+    lea_va esi, s_if_btn
+    call opt_child
+    push eax
+    test edi, edi
+    jz oa_btn
+    call opt_rows
+oa_btn:
+    pop eax
+    mov edx, edi
+    call opt_vis
+    # The row draws Off or On itself. These labels would sit beside it.
+    lea_va esi, s_if_on
+    call opt_child
+    xor edx, edx
+    call opt_vis
+    lea_va esi, s_if_off
+    call opt_child
+    xor edx, edx
+    call opt_vis
+    pop edi
+    pop esi
+    ret
+
+# ebx = panel, esi = name. eax = child or 0. Preserves ebx, esi, edi, ebp.
+opt_child:
+    push 1
+    push esi
+    mov ecx, ebx
+    call FINDCHILD
+    ret
+
+# eax = panel, edx = visible byte. Preserves ebx, esi, edi, ebp.
+opt_vis:
+    test eax, eax
+    jz ov_ret
+    mov ecx, eax
+    call opt_both
+ov_ret:
+    ret
+
+# ecx = panel, edx = 0 or 1. Surface first, then the flag bit.
+# Both are thiscall ret 4 and preserve ebx, esi, edi, ebp.
+opt_both:
+    push esi
+    mov esi, ecx
+    push edx
+    push edx
+    mov ecx, esi
+    call SETDRAW
+    mov ecx, esi
+    push dword ptr [esp]
+    call SETFLAG
+    add esp, 4
+    pop esi
+    ret
+
+# eax = the Hide spam servers row, or 0. The first visit fills Off and On.
+# Later visits only move the highlight to the saved choice. SETIDX does
+# not see the command, so the matching index is stored at button+0x260
+# and the row paints that label. Preserves ebx, esi, edi, ebp.
+opt_rows:
+    test eax, eax
+    jz or_ret
+    push ebx
+    push esi
+    push edi
+    mov ebx, eax
+    cmp dword ptr [ebx + 0x270], 0
+    jne or_pick
+    lea ecx, [ebx + 0x264]
+    push 0
+    call LISTADD
+    mov esi, [ebx + 0x264]
+    test esi, esi
+    jz or_out
+    lea_va eax, s_lab_off
+    push eax
+    mov ecx, esi
+    call STRSET
+    lea_va eax, s_cmd_off
+    push eax
+    lea ecx, [esi + 0x20]
+    call STRSET
+    lea ecx, [ebx + 0x264]
+    push 1
+    call LISTADD
+    mov esi, [ebx + 0x264]
+    test esi, esi
+    jz or_out
+    add esi, 0x34
+    lea_va eax, s_lab_on
+    push eax
+    mov ecx, esi
+    call STRSET
+    lea_va eax, s_cmd_on
+    push eax
+    lea ecx, [esi + 0x20]
+    call STRSET
+or_pick:
+    lea_va eax, s_cmd_off
+    lea_va edx, spam_state
+    cmp dword ptr [edx + spam_on - spam_state], 0
+    je or_set
+    lea_va eax, s_cmd_on
+or_set:
+    mov esi, eax
+    push eax
+    mov ecx, ebx
+    call SETIDX
+    mov eax, [ebx + 0x264]
+    mov ecx, [ebx + 0x270]
+    xor edi, edi
+or_scan:
+    test eax, eax
+    jz or_out
+    cmp edi, ecx
+    jge or_out
+    push eax
+    push ecx
+    imul ecx, edi, 0x34
+    lea ecx, [eax + ecx + 0x20]
+    call STRGET
+    test eax, eax
+    jz or_miss
+    push eax
+    push esi
+    call STRCMP
+    add esp, 8
+    test eax, eax
+    jz or_hit
+or_miss:
+    pop ecx
+    pop eax
+    inc edi
+    jmp or_scan
+or_hit:
+    add esp, 8
+    mov dword ptr [ebx + 0x260], edi
+    mov ecx, ebx
+    call ROWTEXT
+or_out:
+    pop edi
+    pop esi
+    pop ebx
+or_ret:
+    ret
+
+# edx = 0 or 1. Writes that byte and, when turning on, fetches the list.
+# A choice that is already current does neither. Preserves ebx, esi, edi.
+opt_set:
+    push ebx
+    push edi
+    call base
+    mov ebx, eax
+    lea_va edi, spam_state
+    cmp dword ptr [edi + spam_on - spam_state], edx
+    je st_out
+    mov dword ptr [edi + spam_on - spam_state], edx
+    call marker_save
+    cmp dword ptr [edi + spam_on - spam_state], 0
+    je st_out
+    cmp byte ptr [ebx + spam_busy - vars], 0
+    jne st_out
+    mov byte ptr [ebx + spam_busy - vars], 1
+    lea_va eax, spam_worker
+    call upd_kick
+    test eax, eax
+    jnz st_out
+    mov byte ptr [ebx + spam_busy - vars], 0
+st_out:
+    pop edi
+    pop ebx
+    ret
+
+# Flip the in-memory flag, then the saved byte. Turning on fetches on
+# a worker so the menu thread does not wait on the list. ebx and edi
+# are restored.
+opt_flip:
+    push ebx
+    push edi
+    call base
+    mov ebx, eax
+    lea_va edi, spam_state
+    xor dword ptr [edi + spam_on - spam_state], 1
+    mov edx, [edi + spam_on - spam_state]
+    call marker_save
+    cmp dword ptr [edi + spam_on - spam_state], 0
+    je of_out
+    cmp byte ptr [ebx + spam_busy - vars], 0
+    jne of_out
+    mov byte ptr [ebx + spam_busy - vars], 1
+    lea_va eax, spam_worker
+    call upd_kick
+    test eax, eax
+    jnz of_out
+    mov byte ptr [ebx + spam_busy - vars], 0
+of_out:
+    pop edi
+    pop ebx
+    ret
+
+# edx = 0 or 1. ebx = vars. Write cfg/insfix_spam.cfg as the ASCII byte
+# '0' or '1'. Preserves ebx, esi, edi, ebp. edx is not preserved.
+marker_save:
+    push esi
+    push edi
+    mov edi, edx
+    lea esi, [ebx + s_mark - vars]
+    call build_path
+    test eax, eax
+    jz mk_out
+    call write_open
+    test eax, eax
+    jz mk_out
+    mov esi, eax
+    sub esp, 8
+    mov eax, edi
+    add al, 0x30
+    mov byte ptr [esp], al
+    mov dword ptr [esp + 4], 0
+    push 0
+    lea eax, [esp + 8]
+    push eax
+    push 1
+    lea eax, [esp + 12]
+    push eax
+    push esi
+    call_iat IAT_WRITE
+    add esp, 8
+    push esi
+    call_iat IAT_CLOSE
+mk_out:
+    pop edi
+    pop esi
+    ret
+
 .include "caption.s"
 
 .section .data
@@ -8042,6 +9369,15 @@ seen_time: .long 0
 lay_time: .long 0
 # 0.2 seconds. Arrival layout waits out this long between passes.
 lay_gap: .long 0x3e4ccccd
+# Last REQUEST curtime. full_ok stays 0 until that stamp exists.
+full_time: .long 0
+# 30 seconds between full master updates.
+full_gap: .long 0x41f00000
+full_ok: .byte 0
+# 1 when req_pl is the playlist name FILTERBUILD just sent.
+req_scoped: .byte 0
+.balign 4
+req_pl: .space 64
 ping_at: .long 0
 ping_ent: .long 0
 settled: .long 0
@@ -8121,6 +9457,17 @@ menu_rec: .space 0x60
 # One sort record per visible row: child index, name, ping, players, mode, map.
 .balign 4
 sortbuf: .space 512 * 24
+# Status line scratch. post_line is the wchar buffer SetText copies.
+.balign 4
+post_busy: .byte 0
+post_req: .byte 0
+.balign 4
+post_left: .long 0
+post_right: .long 0
+post_fmt: .long 0
+post_a: .space 16
+post_b: .space 16
+post_line: .space 512
 # Main-menu list export. js_once is set on the first menu paint.
 .balign 4
 js_in: .long 0
@@ -8158,6 +9505,7 @@ s_fav: .asciz "fav://"
 s_unfav: .asciz "unfav://"
 s_favs: .asciz "favs://"
 s_filt: .asciz "filt://"
+s_reload: .asciz "reload://"
 s_fcoop: .asciz "coop"
 s_fpvp: .asciz "pvp"
 s_fboth: .asciz "both"
@@ -8182,6 +9530,8 @@ mq_listed: .byte 0
 mq_starting: .byte 0
 mq_rel: .byte 0
 mq_depth: .byte 0
+# 1 while a menu refresh is waiting for a row it will keep.
+mq_pend: .byte 0
 .balign 4
 mtab: .space MMAX * ESIZE
 mfilt: .space 0x800
@@ -8206,6 +9556,12 @@ fav_gap: .long 0x3f800000
 # One status write per launch, then update:// may check again.
 upd_boot: .byte 0
 upd_busy: .byte 0
+spam_busy: .byte 0
+# 1 when the paint tail may write the rank image. A stand-in row leaves 0.
+menu_real: .byte 0
+# 1 after Steam totals were drawn with no NWI row. The next ready paint
+# tries the cached row once the panel byte +0x1b1 is set.
+menu_pending: .byte 0
 # 0 retry, 1 engine sound start is hooked, 2 prologue mismatch or mprotect failed.
 snd_ok: .byte 0
 .balign 4
@@ -8218,3 +9574,30 @@ s_engw:
 s_restart: .asciz "restart://"
 s_k32: .asciz "kernel32.dll"
 s_thread: .asciz "CreateThread"
+s_btn_ins: .asciz "BtnInsFix"
+s_spam_cmd: .asciz "SpamToggle"
+s_cmd_off: .asciz "SpamOff"
+s_cmd_on: .asciz "SpamOn"
+s_lab_off: .asciz "Off"
+s_lab_on: .asciz "On"
+s_if_cover: .asciz "InsFixCover"
+s_if_title: .asciz "InsFixTitle"
+s_if_btn: .asciz "InsFixSpam"
+s_if_on: .asciz "InsFixOn"
+s_if_off: .asciz "InsFixOff"
+s_spam_row: .asciz "btnHideSpam"
+# insurgency\cfg\insfix_spam.cfg
+s_mark:
+    .short 0x69,0x6e,0x73,0x75,0x72,0x67,0x65,0x6e,0x63,0x79
+    .short 0x5c,0x63,0x66,0x67,0x5c
+    .short 0x69,0x6e,0x73,0x66,0x69,0x78,0x5f,0x73,0x70,0x61,0x6d,0x2e,0x63,0x66,0x67,0
+# struct spam_state. cur, n[2], ip[2][256], on. On until the boot read.
+.balign 4
+spam_state:
+    .long 0
+    .long 0
+    .long 0
+    .space 2048
+spam_on:
+    .long 1
+spam_state_end:

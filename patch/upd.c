@@ -9,6 +9,7 @@
 
 #include "upd.h"
 #include "upd_embed.h"
+#include "res_embed.h"
 
 extern int crypto_sign_ed25519_tweet_open(unsigned char *m, unsigned long long *mlen,
                                           const unsigned char *sm, unsigned long long n,
@@ -22,6 +23,7 @@ enum {
     SIG_CAP = 2048,
     ZIP_CAP = 12u * 1024u * 1024u,
     HTML_CAP = 256u * 1024u,
+    RES_CAP = 16u * 1024u,
     PATH_CAP = 520,
     LABEL_CAP = 48,
     COMMENT_CAP = 256
@@ -53,6 +55,12 @@ struct zip_got {
     unsigned dll_n;
     const unsigned char *html;
     unsigned html_n;
+    const unsigned char *menu_res;
+    unsigned menu_res_n;
+    const unsigned char *opt_res;
+    unsigned opt_res_n;
+    const unsigned char *game_res;
+    unsigned game_res_n;
 };
 
 static unsigned ru16(const unsigned char *p) {
@@ -384,6 +392,12 @@ static int zip_take(const unsigned char *z, unsigned n, struct zip_got *g) {
     g->html = 0;
     g->dll_n = 0;
     g->html_n = 0;
+    g->menu_res = 0;
+    g->menu_res_n = 0;
+    g->opt_res = 0;
+    g->opt_res_n = 0;
+    g->game_res = 0;
+    g->game_res_n = 0;
     while (off + 4 <= n) {
         unsigned sig = ru32(z + off);
         unsigned flags, method, comp, un, nl, el;
@@ -415,6 +429,18 @@ static int zip_take(const unsigned char *z, unsigned n, struct zip_got *g) {
             if (g->html || un > HTML_CAP) return -1;
             g->html = data;
             g->html_n = un;
+        } else if (name_is(name, nl, "custom/insfix/resource/ui/gameui/basemodpanel.res")) {
+            if (g->menu_res || un > RES_CAP) return -1;
+            g->menu_res = data;
+            g->menu_res_n = un;
+        } else if (name_is(name, nl, "custom/insfix/resource/ui/gameui/options.res")) {
+            if (g->opt_res || un > RES_CAP) return -1;
+            g->opt_res = data;
+            g->opt_res_n = un;
+        } else if (name_is(name, nl, "custom/insfix/resource/ui/gameui/gamesettings.res")) {
+            if (g->game_res || un > RES_CAP) return -1;
+            g->game_res = data;
+            g->game_res_n = un;
         } else {
             return -1;
         }
@@ -445,11 +471,13 @@ static int swap_dll(const struct upd_host *host) {
     return 1;
 }
 
-static int install_html(const struct upd_host *host, const void *data, unsigned n) {
+static int install_file(const struct upd_host *host, const char *final_rel,
+                       const char *tmp_rel, const void *data, unsigned n) {
     unsigned short fin[PATH_CAP];
     unsigned short tmp[PATH_CAP];
-    if (path_join(fin, host->game, "\\html\\news_home.html") != 0) return -1;
-    if (path_join(tmp, host->game, "\\html\\news_home.html.new") != 0) return -1;
+    if (!data) return 0;
+    if (path_join(fin, host->game, final_rel) != 0) return -1;
+    if (path_join(tmp, host->game, tmp_rel) != 0) return -1;
     if (host->write_file(host->ctx, tmp, data, n) != 0) return -1;
     if (host->move_file(host->ctx, tmp, fin) != 0) {
         host->delete_file(host->ctx, tmp);
@@ -458,15 +486,28 @@ static int install_html(const struct upd_host *host, const void *data, unsigned 
     return 0;
 }
 
-static void fail(const struct upd_host *host, int wrote_dll) {
+static int install_html(const struct upd_host *host, const void *data, unsigned n) {
+    return install_file(host, "\\html\\news_home.html", "\\html\\news_home.html.new", data, n);
+}
+
+static void fail(const struct upd_host *host, int wrote_dll, const char *label) {
     unsigned short neu[PATH_CAP];
     unsigned short html[PATH_CAP];
-    write_status(host, "fail", 0);
+    /* NULL keeps the running build's title. The offered title stays when
+       the manifest was already accepted, so a rejected zip does not look
+       like the version changed back. */
+    write_status(host, "fail", label);
     /* A client.dll.new left by an earlier successful check stays put.
        Only the file this attempt wrote is removed. */
     if (wrote_dll && path_join(neu, host->game, "\\bin\\client.dll.new") == 0)
         host->delete_file(host->ctx, neu);
     if (path_join(html, host->game, "\\html\\news_home.html.new") == 0)
+        host->delete_file(host->ctx, html);
+    if (path_join(html, host->game, "\\custom\\insfix\\resource\\ui\\gameui\\basemodpanel.res.new") == 0)
+        host->delete_file(host->ctx, html);
+    if (path_join(html, host->game, "\\custom\\insfix\\resource\\ui\\gameui\\options.res.new") == 0)
+        host->delete_file(host->ctx, html);
+    if (path_join(html, host->game, "\\custom\\insfix\\resource\\ui\\gameui\\gamesettings.res.new") == 0)
         host->delete_file(host->ctx, html);
 }
 
@@ -521,7 +562,8 @@ static int host_ends(const char *b, const char *e, const char *suf) {
 }
 
 /* http is the public server and the dev server. https is the GitHub
-   release only. Any other https host is rejected. */
+   release only. Any other https host is rejected. The spam list is not
+   checked here: spam_boot fetches one fixed URL itself. */
 static int url_ok(const char *url) {
     const char *h;
     const char *slash;
@@ -726,6 +768,292 @@ static int load_manifest(const struct upd_host *host, struct scratch *sc, struct
     return saw_bad ? -1 : 1;
 }
 
+typedef char spam_state_size[(sizeof(struct spam_state) == 2064) ? 1 : -1];
+
+static int parse_ipv4(const unsigned char *s, unsigned n, unsigned *out) {
+    unsigned i = 0;
+    unsigned oct;
+    unsigned val = 0;
+    if (!n) return -1;
+    for (oct = 0; oct < 4; oct++) {
+        unsigned acc = 0;
+        unsigned digits = 0;
+        if (i >= n || s[i] < '0' || s[i] > '9') return -1;
+        if (s[i] == '0' && i + 1 < n && s[i + 1] >= '0' && s[i + 1] <= '9') return -1;
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            if (digits == 3) return -1;
+            acc = acc * 10u + (unsigned)(s[i] - '0');
+            if (acc > 255u) return -1;
+            digits++;
+            i++;
+        }
+        if (!digits) return -1;
+        val = (val << 8) | acc;
+        if (oct < 3) {
+            if (i >= n || s[i] != '.') return -1;
+            i++;
+        }
+    }
+    if (i != n) return -1;
+    *out = val;
+    return 0;
+}
+
+/* 0 skip, 1 one address, -1 a line that is not a comment or an address. */
+static int take_line(const unsigned char *s, unsigned n, unsigned *ip) {
+    unsigned b = 0;
+    unsigned e = n;
+    while (b < e && (s[b] == ' ' || s[b] == '\t')) b++;
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t')) e--;
+    if (b == e || s[b] == '#') return 0;
+    if (parse_ipv4(s + b, e - b, ip) != 0) return -1;
+    return 1;
+}
+
+int spam_parse(unsigned *dst, unsigned cap, const unsigned char *text, unsigned n) {
+    unsigned i = 0;
+    unsigned count = 0;
+    int saw_bad = 0;
+    unsigned a;
+    if (!dst || !cap) return -1;
+    if (!text) return n ? -1 : 0;
+    while (i < n) {
+        unsigned start = i;
+        unsigned ip = 0;
+        int kind;
+        while (i < n && text[i] != '\n' && text[i] != '\r') i++;
+        kind = take_line(text + start, i - start, &ip);
+        if (kind < 0) saw_bad = 1;
+        else if (kind > 0 && ip != 0 && count < cap) {
+            unsigned k;
+            int seen = 0;
+            for (k = 0; k < count; k++) {
+                if (dst[k] == ip) {
+                    seen = 1;
+                    break;
+                }
+            }
+            if (!seen) dst[count++] = ip;
+        }
+        if (i < n && text[i] == '\r') i++;
+        if (i < n && text[i] == '\n') i++;
+    }
+    if (!count && saw_bad) return -1;
+    for (a = 1; a < count; a++) {
+        unsigned v = dst[a];
+        unsigned b = a;
+        while (b && dst[b - 1] > v) {
+            dst[b] = dst[b - 1];
+            b--;
+        }
+        dst[b] = v;
+    }
+    return (int)count;
+}
+
+int spam_publish(struct spam_state *st, const unsigned char *text, unsigned n) {
+    unsigned tmp[SPAM_MAX];
+    int c;
+    unsigned dst;
+    unsigned i;
+    if (!st) return -1;
+    c = spam_parse(tmp, SPAM_MAX, text, n);
+    if (c < 0) return -1;
+    dst = (st->cur ^ 1u) & 1u;
+    for (i = 0; i < (unsigned)c; i++) st->ip[dst][i] = tmp[i];
+    *(volatile unsigned *)&st->n[dst] = (unsigned)c;
+    __asm__ __volatile__("" ::: "memory");
+    *(volatile unsigned *)&st->cur = dst;
+    return c;
+}
+
+int spam_hit(unsigned ip, const struct spam_state *st) {
+    unsigned cur;
+    unsigned n;
+    unsigned lo;
+    unsigned hi;
+    const unsigned *tab;
+    if (!st || !ip) return 0;
+    if (!*(volatile unsigned *)&st->on) return 0;
+    cur = *(volatile unsigned *)&st->cur;
+    if (cur > 1u) return 0;
+    n = *(volatile unsigned *)&st->n[cur];
+    if (!n || n > SPAM_MAX) return 0;
+    tab = st->ip[cur];
+    lo = 0;
+    hi = n;
+    while (lo < hi) {
+        unsigned mid = lo + (hi - lo) / 2u;
+        unsigned v = tab[mid];
+        if (v == ip) return 1;
+        if (v < ip) lo = mid + 1u;
+        else hi = mid;
+    }
+    return 0;
+}
+
+/* One public list. Not routed through url_ok, and not a general https allowance. */
+static const char SPAM_URL[] = "https://content.hl2dm.org/spamfilter/RogueIPs.txt";
+
+enum { SPAM_BODY = 65536 };
+
+static int spam_load_cache(const struct upd_host *host, struct spam_state *st) {
+    unsigned short path[PATH_CAP];
+    unsigned char *buf;
+    unsigned n = 0;
+    int c;
+    if (!host->read_file) return -1;
+    if (path_join(path, host->game, "\\cfg\\insfix_spam.list") != 0) return -1;
+    buf = (unsigned char *)host->alloc(host->ctx, SPAM_BODY);
+    if (!buf) return -1;
+    if (host->read_file(host->ctx, path, buf, SPAM_BODY, &n) != 0 || n == 0) {
+        host->release(host->ctx, buf);
+        return -1;
+    }
+    c = spam_publish(st, buf, n);
+    host->release(host->ctx, buf);
+    return c < 0 ? -1 : 0;
+}
+
+/* 0 published a list, including an intentional empty one. -1 left the
+   previous list in place. */
+static int spam_fetch(const struct upd_host *host, struct spam_state *st) {
+    unsigned short path[PATH_CAP];
+    unsigned char *buf;
+    unsigned n = 0;
+    int c;
+    buf = (unsigned char *)host->alloc(host->ctx, SPAM_BODY);
+    if (!buf) return -1;
+    if (host->fetch(host->ctx, SPAM_URL, buf, SPAM_BODY, &n) != 0 || n == 0) {
+        host->release(host->ctx, buf);
+        return -1;
+    }
+    c = spam_publish(st, buf, n);
+    if (c >= 0 && path_join(path, host->game, "\\cfg\\insfix_spam.list") == 0)
+        host->write_file(host->ctx, path, buf, n);
+    host->release(host->ctx, buf);
+    return c < 0 ? -1 : 0;
+}
+
+void spam_boot(const struct upd_host *host, struct spam_state *st, int boot) {
+    unsigned short path[PATH_CAP];
+    unsigned char byte[8];
+    unsigned got = 0;
+    unsigned cur;
+    unsigned n;
+    if (!host || !st || !host->alloc || !host->release || !host->fetch)
+        return;
+    if (boot) {
+        /* One stored byte. '0' is the only off. Absence is on, so the
+           default survives a missing file and an update does not reset it. */
+        int off = 0;
+        if (host->read_file &&
+            path_join(path, host->game, "\\cfg\\insfix_spam.cfg") == 0 &&
+            host->read_file(host->ctx, path, byte, sizeof byte, &got) == 0 &&
+            got >= 1 && byte[0] == '0')
+            off = 1;
+        if (off) {
+            *(volatile unsigned *)&st->on = 0;
+            return;
+        }
+        *(volatile unsigned *)&st->on = 1;
+        spam_load_cache(host, st);
+    }
+    if (spam_fetch(host, st) == 0 || boot) return;
+    cur = *(volatile unsigned *)&st->cur;
+    if (cur > 1u) return;
+    n = *(volatile unsigned *)&st->n[cur];
+    if (n == 0) spam_load_cache(host, st);
+}
+
+static int mem_has(const unsigned char *p, unsigned n, const char *lit) {
+    unsigned ln = 0;
+    unsigned i;
+    unsigned j;
+    while (lit[ln]) ln++;
+    if (ln == 0 || n < ln) return 0;
+    for (i = 0; i + ln <= n; i++) {
+        for (j = 0; j < ln; j++) {
+            if (p[i + j] != (unsigned char)lit[j]) break;
+        }
+        if (j == ln) return 1;
+    }
+    return 0;
+}
+
+static int file_matches(const struct upd_host *host, const char *rel,
+                       const unsigned char *want, unsigned n) {
+    unsigned char *buf;
+    unsigned got = 0;
+    unsigned i;
+    unsigned short path[PATH_CAP];
+    if (!host->read_file || !host->alloc || !host->release) return 0;
+    if (path_join(path, host->game, rel) != 0) return 0;
+    buf = (unsigned char *)host->alloc(host->ctx, n + 1);
+    if (!buf) return 0;
+    if (host->read_file(host->ctx, path, buf, n + 1, &got) != 0 || got != n) {
+        host->release(host->ctx, buf);
+        return 0;
+    }
+    for (i = 0; i < n; i++) {
+        if (buf[i] != want[i]) {
+            host->release(host->ctx, buf);
+            return 0;
+        }
+    }
+    host->release(host->ctx, buf);
+    return 1;
+}
+
+static int status_is(const struct upd_host *host, const char *state) {
+    unsigned char buf[256];
+    unsigned got = 0;
+    unsigned short path[PATH_CAP];
+    char key[40];
+    unsigned n = 0;
+    if (!host->read_file) return 0;
+    if (path_join(path, host->game, "\\html\\update_status.js") != 0) return 0;
+    if (host->read_file(host->ctx, path, buf, sizeof buf, &got) != 0 || got == 0) return 0;
+    n = copy_lit(key, sizeof key, 0, "window.UPDATE_STATE=\"");
+    n = copy_lit(key, sizeof key, n, state);
+    n = copy_lit(key, sizeof key, n, "\"");
+    if (n >= sizeof key) return 0;
+    key[n] = 0;
+    return mem_has(buf, got, key);
+}
+
+void res_boot(const struct upd_host *host) {
+    int wrote = 0;
+    if (!host || !host->write_file) return;
+    if (!file_matches(host, "\\custom\\insfix\\resource\\ui\\gameui\\basemodpanel.res",
+                      RES_MENU, sizeof RES_MENU)) {
+        if (install_file(host, "\\custom\\insfix\\resource\\ui\\gameui\\basemodpanel.res",
+                         "\\custom\\insfix\\resource\\ui\\gameui\\basemodpanel.res.new",
+                         RES_MENU, sizeof RES_MENU) != 0)
+            return;
+        wrote = 1;
+    }
+    if (!file_matches(host, "\\custom\\insfix\\resource\\ui\\gameui\\options.res",
+                      RES_OPT, sizeof RES_OPT)) {
+        if (install_file(host, "\\custom\\insfix\\resource\\ui\\gameui\\options.res",
+                         "\\custom\\insfix\\resource\\ui\\gameui\\options.res.new",
+                         RES_OPT, sizeof RES_OPT) != 0)
+            return;
+        wrote = 1;
+    }
+    if (!file_matches(host, "\\custom\\insfix\\resource\\ui\\gameui\\gamesettings.res",
+                      RES_GAME, sizeof RES_GAME)) {
+        if (install_file(host, "\\custom\\insfix\\resource\\ui\\gameui\\gamesettings.res",
+                         "\\custom\\insfix\\resource\\ui\\gameui\\gamesettings.res.new",
+                         RES_GAME, sizeof RES_GAME) != 0)
+            return;
+        wrote = 1;
+    }
+    /* The folder is mounted on the next launch. Ask for that restart only
+       when this build is already the current one. A newer offer stays. */
+    if (wrote && status_is(host, "same")) write_status(host, "ready", 0);
+}
+
 int upd_run(const struct upd_host *host, int full) {
     struct scratch *sc;
     struct man_info man;
@@ -737,6 +1065,7 @@ int upd_run(const struct upd_host *host, int full) {
     int looked;
     int wrote_dll = 0;
     int rc = -1;
+    const char *offered = 0;
     char news_url[220];
     char news_sig[220];
 
@@ -763,7 +1092,7 @@ int upd_run(const struct upd_host *host, int full) {
         if (looked == 0) pull_news(host, sc, news_url, news_sig);
         host->release(host->ctx, sc);
         if (looked > 0) {
-            write_status(host, "idle", 0);
+            write_status(host, "down", 0);
             return 0;
         }
         if (looked < 0) {
@@ -788,8 +1117,13 @@ int upd_run(const struct upd_host *host, int full) {
         write_status(host, "fail", 0);
         return -1;
     }
-    if (load_manifest(host, sc, &man, news_url, sizeof news_url, news_sig, sizeof news_sig) != 0)
-        goto bad;
+    looked = load_manifest(host, sc, &man, news_url, sizeof news_url, news_sig, sizeof news_sig);
+    if (looked > 0) {
+        host->release(host->ctx, sc);
+        write_status(host, "down", 0);
+        return 0;
+    }
+    if (looked < 0) goto bad;
     pull_news(host, sc, news_url, news_sig);
     if (man.version <= UPD_VERSION) {
         write_status(host, "same", 0);
@@ -797,6 +1131,7 @@ int upd_run(const struct upd_host *host, int full) {
         goto out;
     }
     write_status(host, "busy", man.label);
+    offered = man.label;
     zip = (unsigned char *)host->alloc(host->ctx, man.size);
     if (!zip) goto bad;
     if (host->fetch(host->ctx, man.url, zip, man.size, &zip_n) != 0 || zip_n != man.size)
@@ -808,6 +1143,21 @@ int upd_run(const struct upd_host *host, int full) {
     if (host->write_file(host->ctx, dll_new, got.dll, got.dll_n) != 0) goto bad;
     wrote_dll = 1;
     if (install_html(host, got.html, got.html_n) != 0) goto bad;
+    if (got.menu_res &&
+        install_file(host, "\\custom\\insfix\\resource\\ui\\gameui\\basemodpanel.res",
+                     "\\custom\\insfix\\resource\\ui\\gameui\\basemodpanel.res.new",
+                     got.menu_res, got.menu_res_n) != 0)
+        goto bad;
+    if (got.opt_res &&
+        install_file(host, "\\custom\\insfix\\resource\\ui\\gameui\\options.res",
+                     "\\custom\\insfix\\resource\\ui\\gameui\\options.res.new",
+                     got.opt_res, got.opt_res_n) != 0)
+        goto bad;
+    if (got.game_res &&
+        install_file(host, "\\custom\\insfix\\resource\\ui\\gameui\\gamesettings.res",
+                     "\\custom\\insfix\\resource\\ui\\gameui\\gamesettings.res.new",
+                     got.game_res, got.game_res_n) != 0)
+        goto bad;
     swapped = swap_dll(host);
     if (swapped == 1 || swapped == 2) {
         write_status(host, "ready", man.label);
@@ -815,7 +1165,7 @@ int upd_run(const struct upd_host *host, int full) {
         goto out;
     }
 bad:
-    fail(host, wrote_dll);
+    fail(host, wrote_dll, offered);
     rc = -1;
 out:
     if (zip) host->release(host->ctx, zip);

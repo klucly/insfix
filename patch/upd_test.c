@@ -319,6 +319,26 @@ static int f_exists(void *ctx, const unsigned short *path) {
     return stat(a, &st) == 0;
 }
 
+/* Same rule as the game reader: a file that does not fit is a failure. */
+static int f_read(void *ctx, const unsigned short *wpath, unsigned char *dst,
+                  unsigned cap, unsigned *out) {
+    char path[1024];
+    FILE *fp;
+    size_t n;
+    int extra;
+    (void)ctx;
+    if (!dst || !out) return -1;
+    wide_path(path, sizeof path, wpath);
+    fp = fopen(path, "rb");
+    if (!fp) return -1;
+    n = fread(dst, 1, cap, fp);
+    extra = fgetc(fp);
+    fclose(fp);
+    if (extra != EOF) return -1;
+    *out = (unsigned)n;
+    return 0;
+}
+
 static int read_status(const char *game, char *state, size_t cap, const char *want_label) {
     char path[700];
     char buf[512];
@@ -404,10 +424,146 @@ static int run_mode(int full, const char *game, const char *www, const char *wan
     return 0;
 }
 
+static void test_spam(void) {
+    unsigned got[8];
+    struct spam_state st;
+    const char *one = "1.2.3.4\n";
+    const char *dup = "10.0.0.1\r\n# comment\n\n10.0.0.1\n";
+    const char *order = "9.9.9.9\n1.2.3.4\n";
+    const char *notes = "# only\n\n";
+    const char *junk = "not an ip\n";
+    const char *mix = "1.2.3.4\nbogus\n";
+    const char *zero = "0.0.0.0\n1.2.3.4\n";
+    memset(&st, 0, sizeof st);
+    expect(spam_parse(got, 8, (const unsigned char *)one, strlen(one)) == 1, "one address");
+    expect(got[0] == 0x01020304u, "dotted order");
+    expect(spam_parse(got, 8, (const unsigned char *)dup, strlen(dup)) == 1, "comment and duplicate");
+    expect(got[0] == 0x0a000001u, "ten");
+    expect(spam_parse(got, 8, (const unsigned char *)order, strlen(order)) == 2, "two addresses");
+    expect(got[0] == 0x01020304u && got[1] == 0x09090909u, "sorted");
+    expect(spam_parse(got, 8, (const unsigned char *)notes, strlen(notes)) == 0, "comments only");
+    expect(spam_parse(got, 8, (const unsigned char *)junk, strlen(junk)) == -1, "rejects a non-list");
+    expect(spam_parse(got, 8, (const unsigned char *)"999.1.1.1\n", 10) == -1, "rejects an octet");
+    expect(spam_parse(got, 8, (const unsigned char *)"1.2.3\n", 6) == -1, "rejects a short address");
+    expect(spam_parse(got, 8, (const unsigned char *)"01.2.3.4\n", 9) == -1, "rejects a leading zero");
+    expect(spam_parse(got, 8, (const unsigned char *)mix, strlen(mix)) == 1, "keeps a real address");
+    expect(spam_parse(got, 8, (const unsigned char *)zero, strlen(zero)) == 1, "skips 0.0.0.0");
+    expect(got[0] == 0x01020304u, "kept the real address");
+    expect(spam_publish(&st, (const unsigned char *)order, strlen(order)) == 2, "publish");
+    st.on = 1;
+    expect(spam_hit(0x01020304u, &st) == 1, "hit");
+    expect(spam_hit(0x08080808u, &st) == 0, "miss");
+    expect(spam_hit(0, &st) == 0, "zero address is not spam");
+    st.on = 0;
+    expect(spam_hit(0x01020304u, &st) == 0, "off hides nothing");
+    st.on = 1;
+    expect(spam_publish(&st, (const unsigned char *)notes, strlen(notes)) == 0, "publish empty");
+    expect(spam_hit(0x01020304u, &st) == 0, "empty list hides nothing");
+}
+
+static void write_bytes(const char *path, const void *data, unsigned n) {
+    FILE *fp;
+    mkdir_parent(path);
+    fp = fopen(path, "wb");
+    expect(fp != 0, "open spam cfg");
+    if (!fp) return;
+    if (n && fwrite(data, 1, n, fp) != n) expect(0, "write spam cfg");
+    fclose(fp);
+}
+
+static void test_spam_boot(void) {
+    char dir[] = "/tmp/insfix-spam-boot-XXXXXX";
+    char path[700];
+    char mark[700];
+    struct fake fake;
+    struct upd_host host;
+    struct spam_state st;
+    unsigned short game_w[512];
+    unsigned i;
+    if (!mkdtemp(dir)) {
+        expect(0, "spam boot temp dir");
+        return;
+    }
+    memset(&fake, 0, sizeof fake);
+    memset(&host, 0, sizeof host);
+    snprintf(fake.game, sizeof fake.game, "%s", dir);
+    snprintf(fake.www, sizeof fake.www, "%s/www", dir);
+    for (i = 0; dir[i]; i++) game_w[i] = (unsigned char)dir[i];
+    game_w[i] = 0;
+    host.alloc = f_alloc;
+    host.release = f_release;
+    host.fetch = f_fetch;
+    host.read_file = f_read;
+    host.write_file = f_write;
+    host.ctx = &fake;
+    host.game = game_w;
+
+    memset(&st, 0, sizeof st);
+    spam_boot(&host, &st, 1);
+    expect(st.on == 1, "missing cfg is on");
+    expect(fake.fetches == 1, "missing cfg fetches");
+
+    snprintf(path, sizeof path, "%s/cfg/insfix_spam.cfg", dir);
+    write_bytes(path, "0", 1);
+    memset(&st, 0, sizeof st);
+    st.on = 1;
+    fake.fetches = 0;
+    spam_boot(&host, &st, 1);
+    expect(st.on == 0, "byte 0 is off");
+    expect(fake.fetches == 0, "off does not fetch");
+
+    write_bytes(path, "0\n", 2);
+    memset(&st, 0, sizeof st);
+    st.on = 1;
+    fake.fetches = 0;
+    spam_boot(&host, &st, 1);
+    expect(st.on == 0, "byte 0 with a newline is off");
+    expect(fake.fetches == 0, "newline off does not fetch");
+
+    write_bytes(path, "1", 1);
+    memset(&st, 0, sizeof st);
+    fake.fetches = 0;
+    spam_boot(&host, &st, 1);
+    expect(st.on == 1, "byte 1 is on");
+    expect(fake.fetches == 1, "byte 1 fetches");
+
+    write_bytes(path, "", 0);
+    memset(&st, 0, sizeof st);
+    fake.fetches = 0;
+    spam_boot(&host, &st, 1);
+    expect(st.on == 1, "empty cfg is on");
+    expect(fake.fetches == 1, "empty cfg fetches");
+
+    write_bytes(path, "0", 1);
+    snprintf(mark, sizeof mark, "%s/cfg/insfix_spam.on", dir);
+    write_bytes(mark, "", 0);
+    memset(&st, 0, sizeof st);
+    st.on = 1;
+    fake.fetches = 0;
+    spam_boot(&host, &st, 1);
+    expect(st.on == 0, "old marker does not turn a saved off back on");
+    expect(fake.fetches == 0, "saved off still skips the fetch");
+
+    memset(&st, 0, sizeof st);
+    st.on = 0;
+    fake.fetches = 0;
+    spam_boot(&host, &st, 0);
+    expect(st.on == 0, "refresh leaves off alone");
+    expect(fake.fetches == 1, "refresh still fetches");
+
+    unlink(path);
+    unlink(mark);
+    snprintf(path, sizeof path, "%s/cfg", dir);
+    rmdir(path);
+    rmdir(dir);
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "units") == 0) {
         test_crypto();
         test_game_dir();
+        test_spam();
+        test_spam_boot();
         if (g_fail) return 1;
         printf("units ok\n");
         return 0;
