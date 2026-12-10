@@ -3,9 +3,12 @@
    into upd_embed.h from update/keys. Replace that key before any real
    release. The page never chooses the download. This code asks only for
    the baked sources, checks the signature, then uses the URL inside it.
-   A dev flag file is tried first, then the GitHub release, then the
-   public server. A source that does not verify is skipped. HTTPS is
-   accepted only for the GitHub host. The page never chooses a URL. */
+   The page has no update button and does not show an offered name.
+   Nothing is fetched unless insfix.dev exists in the game directory.
+   When it does, the dev server is tried first, then the GitHub release,
+   and boot installs a newer build. A source
+   that does not verify is skipped. HTTPS is accepted only for the
+   GitHub host. The page never chooses a URL. */
 
 #include "upd.h"
 #include "upd_embed.h"
@@ -561,7 +564,7 @@ static int host_ends(const char *b, const char *e, const char *suf) {
     return 1;
 }
 
-/* http is the public server and the dev server. https is the GitHub
+/* http is the dev server. https is the GitHub
    release only. Any other https host is rejected. The spam list is not
    checked here: spam_boot fetches one fixed URL itself. */
 static int url_ok(const char *url) {
@@ -629,6 +632,15 @@ static int try_source(const struct upd_host *host, struct scratch *sc, struct ma
     if (verify_sig(sc, sc->man, man_n, sc->sig, sig_n) != 0) return -1;
     if (parse_manifest(sc->man, man_n, man) != 0) return -1;
     return 0;
+}
+
+/* Existence is the switch. The bytes inside the file are only a dev
+   server hint for discover, and a missing or non-http hint still allows
+   the GitHub release. */
+static int updates_open(const struct upd_host *host) {
+    unsigned short path[PATH_CAP];
+    if (path_join(path, host->game, "\\insfix.dev") != 0) return 0;
+    return host->exists(host->ctx, path) == 1;
 }
 
 static int dev_base(const struct upd_host *host, char *dst, unsigned cap) {
@@ -728,7 +740,7 @@ static void pull_news(const struct upd_host *host, struct scratch *sc,
 }
 
 /* 0 is a verified manifest. 1 is no answer. -1 is a bad signature or body
-   from every source that answered. Dev, then GitHub, then the public server.
+   from every source that answered. Dev, then GitHub.
    On success, news_url and news_sig name the posts from that same source. */
 static int load_manifest(const struct upd_host *host, struct scratch *sc, struct man_info *man,
                          char *news_url, unsigned news_cap, char *news_sig, unsigned news_sig_cap) {
@@ -755,13 +767,6 @@ static int load_manifest(const struct upd_host *host, struct scratch *sc, struct
     if (r == 0) {
         copy_str(news_url, news_cap, UPD_GITHUB_NEWS);
         copy_str(news_sig, news_sig_cap, UPD_GITHUB_NEWS_SIG);
-        return 0;
-    }
-    if (r < 0) saw_bad = 1;
-    r = try_source(host, sc, man, UPD_MANIFEST_URL, UPD_SIG_URL);
-    if (r == 0) {
-        copy_str(news_url, news_cap, UPD_NEWS_URL);
-        copy_str(news_sig, news_sig_cap, UPD_NEWS_SIG);
         return 0;
     }
     if (r < 0) saw_bad = 1;
@@ -1083,6 +1088,10 @@ int upd_run(const struct upd_host *host, int full) {
             write_status(host, "ready", 0);
             return swapped;
         }
+        if (!updates_open(host)) {
+            write_status(host, "same", 0);
+            return 0;
+        }
         sc = (struct scratch *)host->alloc(host->ctx, sizeof *sc);
         if (!sc) {
             write_status(host, "fail", 0);
@@ -1099,18 +1108,18 @@ int upd_run(const struct upd_host *host, int full) {
             write_status(host, "fail", 0);
             return -1;
         }
-        /* A newer manifest stays on Update and shows that build's title.
-           The click downloads it. */
         if (man.version <= UPD_VERSION) {
             write_status(host, "same", 0);
             return 0;
         }
-        write_status(host, "idle", man.label);
+        /* No button. Install the newer build on this boot. */
+    } else if (!updates_open(host)) {
+        write_status(host, "same", 0);
         return 0;
     }
 
-    /* The page polls this file. Write busy before any network so the
-       button can change while the download is still running. */
+    /* Write busy before any network so a status file can show the
+       download is running. The page itself does not. */
     write_status(host, "busy", 0);
     sc = (struct scratch *)host->alloc(host->ctx, sizeof *sc);
     if (!sc) {

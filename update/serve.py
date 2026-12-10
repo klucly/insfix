@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Serve a signed insfix manifest.
 
-    python3 update/serve.py       public fallback, 0.0.0.0:8765
-    python3 update/serve.py dev   LAN dev server, 0.0.0.0:8767, UDP 8766
+    python3 update/serve.py       LAN dev server, 0.0.0.0:8767, UDP 8766
 
-The public server is what a client uses when GitHub has no release.
 The dev server answers only when the game directory contains insfix.dev.
 TEMPORARY TEST KEY. Replace the key before any real release.
 """
@@ -13,11 +11,9 @@ import socket
 import sys
 import threading
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-from pathlib import Path
 
 import common
 
-PUBLIC_ROOT = common.PUBLIC
 DEV_ROOT = common.UPDATE / "dev"
 
 
@@ -48,13 +44,13 @@ def beacon():
 
 
 def main():
-    dev = len(sys.argv) > 1 and sys.argv[1] == "dev"
-    root = DEV_ROOT if dev else PUBLIC_ROOT
-    port = 8767 if dev else 8765
+    if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] != "dev"):
+        raise SystemExit("usage: python3 update/serve.py")
+    root = DEV_ROOT
+    port = 8767
     if not (root / "manifest.json").exists():
-        raise SystemExit(f"{root}/manifest.json is missing; run update/publish.py")
-    if dev:
-        threading.Thread(target=beacon, daemon=True).start()
+        raise SystemExit(f"{root}/manifest.json is missing; run update/publish.py dev")
+    threading.Thread(target=beacon, daemon=True).start()
     httpd = ThreadingHTTPServer(("0.0.0.0", port), make_handler(root))
     print(f"serving {root} at http://0.0.0.0:{port}/manifest.json", flush=True)
     httpd.serve_forever()

@@ -78,49 +78,6 @@ header {
 .tab:hover, .tool:hover {
 	border-color: rgb(242, 235, 216);
 }
-#btn-update {
-	width: 6em;
-	margin-right: 0;
-	padding: 0;
-	text-align: center;
-	white-space: nowrap;
-}
-/* An anchor ignores :disabled, and this panel only hears a real href.
-   Inactive states drop the href and use this class. */
-#btn-update.is-disabled {
-	width: auto;
-	padding: 0 12px;
-	opacity: 0.4;
-	cursor: default;
-	border-color: rgba(242, 235, 216, 0.2);
-	pointer-events: none;
-}
-#btn-update.is-disabled:hover {
-	border-color: rgba(242, 235, 216, 0.2);
-}
-#btn-update .fa-spin {
-	display: inline-block;
-	-webkit-animation: upd-spin 0.8s infinite linear;
-	animation: upd-spin 0.8s infinite linear;
-}
-@-webkit-keyframes upd-spin {
-	from { -webkit-transform: rotate(0deg); }
-	to { -webkit-transform: rotate(359deg); }
-}
-@keyframes upd-spin {
-	from { transform: rotate(0deg); }
-	to { transform: rotate(359deg); }
-}
-#ver {
-	display: inline-block;
-	height: 36px;
-	margin-right: 8px;
-	line-height: 36px;
-	font-family: OratorStd, monospace;
-	font-size: 13px;
-	letter-spacing: 0.04em;
-	vertical-align: top;
-}
 #view-servers, #view-news {
 	position: absolute;
 	left: 0;
@@ -332,9 +289,7 @@ header {
 			<button type="button" class="tab" id="tab-news"><i class="fa fa-bullhorn"></i><span>Announcements</span></button>
 		</div>
 		<div class="tools">
-			<span id="ver"></span>
 			<a class="tool" id="btn-reload" href="reload://">Refresh</a>
-			<a class="tool" id="btn-update" href="update://check">Update</a>
 		</div>
 	</header>
 
@@ -565,67 +520,6 @@ header {
 		el.appendChild(document.createTextNode(value));
 	}
 
-	function paintButton(btn, label, href, disabled) {
-		if (btn.getAttribute("data-mode") !== label) {
-			while (btn.firstChild) btn.removeChild(btn.firstChild);
-			if (label === "Updating") {
-				var icon = document.createElement("i");
-				icon.className = "fa fa-spinner fa-spin";
-				btn.appendChild(icon);
-			}
-			btn.appendChild(document.createTextNode(label));
-			btn.setAttribute("data-mode", label);
-		}
-		if (disabled) {
-			btn.removeAttribute("href");
-			btn.className = "tool is-disabled";
-		} else {
-			if (btn.getAttribute("href") !== href) btn.setAttribute("href", href);
-			btn.className = "tool";
-		}
-	}
-
-	function applyUpdate() {
-		var btn = document.getElementById("btn-update");
-		var ver = document.getElementById("ver");
-		var st = window.UPDATE_STATE || "idle";
-		var label = "Update";
-		var href = "update://check";
-		var disabled = false;
-		var vcur = ver.firstChild ? ver.firstChild.nodeValue : "";
-		if (st === "busy") {
-			label = "Updating";
-			disabled = true;
-		} else if (st === "same") {
-			label = "Up to date";
-			disabled = true;
-		} else if (st === "ready") {
-			label = "Restart to take effect";
-			disabled = true;
-		} else if (st === "fail") {
-			label = "Failed";
-		} else if (st === "down") {
-			label = "Unreachable";
-			disabled = true;
-		}
-		paintButton(btn, label, href, disabled);
-		if (window.PATCH_LABEL && vcur !== window.PATCH_LABEL) setText(ver, window.PATCH_LABEL);
-		ver.style.display = (st === "same" || st === "down") ? "none" : "";
-	}
-
-	function pullUpdate() {
-		var s = document.createElement("script");
-		s.src = "update_status.js?t=" + Date.now();
-		s.onload = function () {
-			if (s.parentNode) s.parentNode.removeChild(s);
-			applyUpdate();
-		};
-		s.onerror = function () {
-			if (s.parentNode) s.parentNode.removeChild(s);
-		};
-		document.body.appendChild(s);
-	}
-
 	function knownFilter(value) {
 		return value === "coop" || value === "pvp" || value === "both";
 	}
@@ -719,8 +613,6 @@ header {
 	show("servers");
 	render();
 	setInterval(pull, 500);
-	pullUpdate();
-	setInterval(pullUpdate, 500);
 	pullNews();
 	setInterval(pullNews, 500);
 	pullFilter();

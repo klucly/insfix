@@ -405,11 +405,11 @@ static int run_mode(int full, const char *game, const char *www, const char *wan
                 rc, state, fake.zip_fetches, want_rc, want_state, want_zip);
         return 1;
     }
-    if (full && !fake.saw_busy) {
+    if (full && fake.fetches > 0 && !fake.saw_busy) {
         fprintf(stderr, "click did not write busy\n");
         return 1;
     }
-    if (!full && fake.saw_busy) {
+    if (!full && want_zip == 0 && fake.saw_busy) {
         fprintf(stderr, "boot wrote busy\n");
         return 1;
     }

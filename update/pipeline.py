@@ -6,9 +6,9 @@
         news file to that server and does not add a post.
 
     python3 update/pipeline.py all CHANGES.txt
-        Dev server, public server, and a GitHub release.
+        Dev server and a GitHub release.
         CHANGES.txt is required. Those notes become the GitHub release
-        text and the newest post in news.json on GitHub and both servers.
+        text and the newest post in news.json on GitHub and the dev server.
         The tree must be committed and pushed on dev first, except
         the changelog file. This does not merge into main.
 
@@ -37,7 +37,7 @@ def targets_for(mode):
     if mode == "dev":
         return ["dev"]
     if mode == "all":
-        return ["dev", "public", "github"]
+        return ["dev", "github"]
     raise SystemExit("usage: python3 update/pipeline.py dev|all")
 
 
@@ -171,8 +171,6 @@ def publish_news(blob, targets):
     folders = []
     if "dev" in targets:
         folders.append(common.UPDATE / "dev")
-    if "public" in targets:
-        folders.append(common.PUBLIC)
     if "github" in targets:
         folders.append(common.UPDATE / "github")
     for folder in folders:

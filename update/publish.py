@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Write a signed manifest for one update source.
 
-    python3 update/publish.py            public server
     python3 update/publish.py dev        dev server
     python3 update/publish.py github     files for a GitHub release
 
@@ -79,11 +78,9 @@ def _require_this_build(version, label, dll):
 def target_dest(target):
     if target == "dev":
         return common.UPDATE / "dev", common.DEV_BASE
-    if target == "public":
-        return common.PUBLIC, common.PUBLIC_BASE
     if target == "github":
         return common.UPDATE / "github", common.GITHUB_RELEASE_BASE
-    raise SystemExit("usage: python3 update/publish.py [public|dev|github]")
+    raise SystemExit("usage: python3 update/publish.py dev|github")
 
 
 def publish_target(target):
@@ -124,8 +121,9 @@ def publish_target(target):
 
 
 def main():
-    target = sys.argv[1] if len(sys.argv) > 1 else "public"
-    publish_target(target)
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: python3 update/publish.py dev|github")
+    publish_target(sys.argv[1])
 
 
 if __name__ == "__main__":

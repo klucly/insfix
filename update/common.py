@@ -2,7 +2,8 @@
 
 TEMPORARY TEST KEY. Replace update/keys before any real release.
 The secret key is unencrypted on purpose, and only for this test.
-The client bakes PUBLIC_BASE. Plain HTTP is only for the local server.
+The client asks the dev server, then the GitHub release.
+Plain HTTP is only for the dev server.
 """
 
 import base64
@@ -17,24 +18,18 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 ROOT = Path(__file__).resolve().parents[1]
 UPDATE = Path(__file__).resolve().parent
 KEYS = UPDATE / "keys"
-PUBLIC = UPDATE / "public"
 VERSION_FILE = UPDATE / "VERSION"
 
 # TEMPORARY. Change this, then rebuild, before any real release.
 # Development defaults to the local machine.
-PUBLIC_BASE = "http://127.0.0.1:8765"
 DEV_BASE = "http://127.0.0.1:8767"
 DEV_UDP = 8766
-MANIFEST_URL = PUBLIC_BASE + "/manifest.json"
-SIG_URL = PUBLIC_BASE + "/manifest.json.minisig"
 GITHUB_RELEASE_BASE = "https://github.com/klucly/insfix/releases/latest/download"
 GITHUB_MANIFEST = GITHUB_RELEASE_BASE + "/manifest.json"
 GITHUB_SIG = GITHUB_RELEASE_BASE + "/manifest.json.minisig"
 GITHUB_NEWS = GITHUB_RELEASE_BASE + "/news.json"
 GITHUB_NEWS_SIG = GITHUB_RELEASE_BASE + "/news.json.minisig"
 GITHUB_REPO = "klucly/insfix"
-NEWS_URL = PUBLIC_BASE + "/news.json"
-NEWS_SIG = PUBLIC_BASE + "/news.json.minisig"
 NEWS_FILE = UPDATE / "news.json"
 NEWS_CAP = 32768
 UNTRUSTED = "TEMPORARY TEST KEY. Replace before any real release."
