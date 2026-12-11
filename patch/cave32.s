@@ -4,11 +4,17 @@
 # when the master returns nothing. Coop and multiplayer read that one list.
 # Opening a page builds that page from the saved rows, including after an
 # empty refresh cleared the other page. Coming back from a match asks Steam
-# once. A full master update waits 30 seconds of curtime. Inside that window
-# the saved rows are painted and the one-at-a-time ping restarts. An empty
-# answer puts the saved list back on the page that was just
-# cleared, then pings that page's servers one at a time. A finished reply
-# keeps servers the reply did not include. Both pages order the rows on
+# once. A full master update waits 30 seconds of curtime. Inside that window,
+# and also while that request is still arriving, Refresh blanks this page and
+# pings its rows one at a time. The walk runs from the client frame, which
+# still runs after the rows are hidden. A row comes back only after
+# its own ping answers. A server that does not answer is removed when the walk finishes,
+# including when none of them answer. Nothing paints that page back. The
+# other page is not blanked. The pass does not cancel the rules query in
+# flight; after 3 seconds it pings anyway. A ping that does not return is
+# given 3 seconds, then the next row is sent. An empty master answer restores
+# the save and does not enter this pass. A finished reply keeps servers the
+# request did not cover. Both pages order the rows on
 # screen with the game's own column comparison, reading the saved ping,
 # name, players, mode, and map. Lowest ping stays at the top until a
 # column click. While a refresh is still arriving, a tagged server the
@@ -109,6 +115,8 @@
 .equ F_FLY, 4
 .equ F_SPAWNED, 8
 .equ F_SEEN, 16
+# On this pass, the row is on the page being refreshed and has not answered.
+.equ F_AWAIT, 128
 # Per page. One shared bit would let the other page clear a hide that
 # this page's item byte still has to honor.
 .equ F_PF1, 32
@@ -425,6 +433,19 @@ sm_loop:
     call open_reject
     test eax, eax
     jnz sm_next
+    # The page being refreshed keeps the widgets it already has. A new one
+    # would show up on the blank list. Rules wait until the walk finishes.
+    # The other page may still gain a widget, and it does not join the queue.
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je sm_make
+    mov eax, [ebx + list - vars]
+    cmp eax, [ebx + pass_list - vars]
+    je sm_next
+    push esi
+    call spawn_one
+    pop esi
+    jmp sm_next
+sm_make:
     push esi
     call spawn_one
     pop esi
@@ -660,9 +681,6 @@ ep_own2:
     je ep_paint
 ep_gone:
     mov byte ptr [ebx + state - vars], 2
-    call stop_ping
-    mov byte ptr [ebx + ping_on - vars], 1
-    mov dword ptr [ebx + ping_at - vars], 0
     jmp ep_paint2
 ep_out:
     pop ebp
@@ -722,6 +740,8 @@ pr_flags:
     mov byte ptr [ebx + need_list - vars], 0
     mov byte ptr [ebx + reply_swap - vars], 0
     mov byte ptr [ebx + in_list - vars], 0
+    mov byte ptr [ebx + ping_gate - vars], 0
+    mov dword ptr [ebx + pass_list - vars], 0
     pop ebp
     pop edi
     pop esi
@@ -1006,6 +1026,18 @@ safe_show:
     add ecx, ecx
     cmp dword ptr [eax + ecx * 8], 0
     jz ss_dead
+    # A rules reply must not light a row this refresh is still waiting on.
+    mov eax, [esp]
+    test eax, eax
+    jz ss_call
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je ss_call
+    mov ecx, [ebx + list - vars]
+    cmp ecx, [ebx + pass_list - vars]
+    jne ss_call
+    test dword ptr [edi + O_FLAGS], F_AWAIT
+    jnz ss_out
+ss_call:
     mov eax, [esp]
     mov ecx, esi
     push eax
@@ -1175,11 +1207,28 @@ pump:
     # A refused reply asks for the saved rows. Paint them once the callback
     # has returned and this page has none.
     cmp byte ptr [ebx + need_paint - vars], 0
-    je pu_state
+    je pu_blank
+    # A pass owns this page. Painting the save would undo the blank.
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je pu_restore
+    mov eax, [ebx + list - vars]
+    cmp eax, [ebx + pass_list - vars]
+    jne pu_restore
+    mov byte ptr [ebx + need_paint - vars], 0
+    jmp pu_blank
+pu_restore:
     call restore_paint
     test eax, eax
-    jz pu_state
+    jz pu_blank
     mov byte ptr [ebx + need_paint - vars], 0
+pu_blank:
+    # The click landed inside a callback. Hide the page from this tick.
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je pu_state
+    cmp dword ptr [ebx + ping_at - vars], -1
+    jne pu_state
+    call blank_page
+    mov dword ptr [ebx + ping_at - vars], 0
 pu_state:
     # Filter and order rows that have already arrived. Rules stay off until
     # the reply finishes. Hiding from inside the Steam callback is the path
@@ -1209,6 +1258,10 @@ pu_state:
     jz pu_loop
     call layout_if_due
 pu_loop:
+    # Rules and a ping share Steam's reply buffer. The memory-refresh pass
+    # owns that buffer until it finishes.
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    jne pu_done
     cmp dword ptr [ebx + inflight - vars], MAXFLY
     jge pu_done
     mov eax, [ebx + qhead - vars]
@@ -1293,10 +1346,33 @@ pu_undo:
     dec dword ptr [ebx + inflight - vars]
     jmp pu_done
 pu_done:
-    # Rules go first, one query at a time. A fallback ping starts only once
-    # that queue is idle, and still only one server per tick.
-    call ping_step
-    # The fallback sweep sets this once, when the last ping has finished.
+    # One server of this page's pass. Rules stay off while that pass runs.
+    call pass_step
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je pu_sort
+    cmp dword ptr [ebx + ping_at - vars], -1
+    je pu_sort
+    # The row that last ticked may belong to the other page. Paint the page
+    # this pass blanked, which is the one whose list is pass_list.
+    mov eax, [ebx + pass_list - vars]
+    test eax, eax
+    jz pu_sort
+    mov ecx, [ebx + held1 - vars]
+    test ecx, ecx
+    jz pu_pass2
+    cmp eax, [ecx + 0x3e8]
+    je pu_pass_adopt
+pu_pass2:
+    mov ecx, [ebx + held2 - vars]
+    test ecx, ecx
+    jz pu_sort
+    cmp eax, [ecx + 0x3e8]
+    jne pu_sort
+pu_pass_adopt:
+    call adopt_page
+    mov ecx, [ebx + pass_list - vars]
+    call rebuild_visible
+pu_sort:
     # Ordering on every reply is what made the rows swap for the whole pass.
     cmp byte ptr [ebx + need_sort - vars], 0
     je pu_save
@@ -1428,7 +1504,6 @@ stop_ping:
     push ecx
     call base
     mov ebx, eax
-    mov byte ptr [ebx + ping_on - vars], 0
     mov dword ptr [ebx + ping_at - vars], 0
     mov ecx, [ebx + ping_ent - vars]
     mov dword ptr [ebx + ping_ent - vars], 0
@@ -1502,27 +1577,89 @@ ae_out:
     pop esi
     ret
 
-# ebx = vars. One saved server per call. Waits out the rules queue and the
-# previous ping. Rows with no entry yet are left for a later tick if the
-# page has not built any widgets. Preserves ebx, ebp.
-ping_step:
+# eax = pointer to a curtime stamp. eax = 1 when that stamp is at least
+# ping_lim seconds old, or when gpGlobals is missing. Preserves
+# ebx, ecx, edx, esi, edi, ebp.
+timed_out:
+    push ecx
+    push edx
+    mov ecx, eax
+    call globals
+    test eax, eax
+    jz to_yes
+    movss xmm0, dword ptr [eax + 0xc]
+    ucomiss xmm0, dword ptr [ecx]
+    jb to_yes
+    subss xmm0, dword ptr [ecx]
+    ucomiss xmm0, dword ptr [ebx + ping_lim - vars]
+    jb to_no
+to_yes:
+    mov eax, 1
+    jmp to_out
+to_no:
+    xor eax, eax
+to_out:
+    pop edx
+    pop ecx
+    ret
+
+# edx = pointer. Stores gpGlobals curtime, or 0 when globals is missing.
+# Preserves ebx, ecx, edx, esi, edi, ebp.
+stamp_now:
+    push eax
+    call globals
+    test eax, eax
+    jz sn_zero
+    mov eax, [eax + 0xc]
+    mov [edx], eax
+    jmp sn_out
+sn_zero:
+    mov dword ptr [edx], 0
+sn_out:
+    pop eax
+    ret
+
+# ebx = vars. One saved server of the current pass. A ping is finished when
+# its handle is -1 or when 3 seconds have passed. Does not restore the page.
+# Preserves ebx, ebp.
+pass_step:
     push esi
     push edi
     push ecx
-    cmp byte ptr [ebx + ping_on - vars], 0
+    cmp byte ptr [ebx + ping_gate - vars], 0
     je ps_out
-    cmp byte ptr [ebx + state - vars], 2
-    jne ps_out
+    cmp dword ptr [ebx + ping_at - vars], -1
+    je ps_out
+    cmp byte ptr [ebx + state - vars], 1
+    je ps_out
     cmp dword ptr [ebx + inflight - vars], 0
-    jne ps_out
-    mov eax, [ebx + qhead - vars]
-    cmp eax, [ebx + qtail - vars]
-    jne ps_out
+    je ps_wait
+    lea eax, [ebx + pass_t0 - vars]
+    call timed_out
+    test eax, eax
+    jz ps_out
+    mov dword ptr [ebx + inflight - vars], 0
+    xor esi, esi
+ps_fly:
+    cmp esi, [ebx + count - vars]
+    jge ps_wait
+    imul edi, esi, ESIZE
+    and dword ptr [ebx + edi + tab - vars + O_FLAGS], 0xfffffffb
+    inc esi
+    jmp ps_fly
+ps_wait:
     mov ecx, [ebx + ping_ent - vars]
     test ecx, ecx
     jz ps_next
     cmp dword ptr [ecx + 0x1f8], -1
-    jne ps_out
+    je ps_clear
+    lea eax, [ebx + ping_t0 - vars]
+    call timed_out
+    test eax, eax
+    jz ps_out
+    mov ecx, [ebx + ping_ent - vars]
+    call cancel_ping
+ps_clear:
     mov dword ptr [ebx + ping_ent - vars], 0
 ps_next:
     mov esi, [ebx + ping_at - vars]
@@ -1531,50 +1668,194 @@ ps_next:
     imul edi, esi, ESIZE
     lea edi, [ebx + edi + tab - vars]
     inc dword ptr [ebx + ping_at - vars]
-    # Only the entry on the page that is open. The other page's widget is
-    # left alone, including while this page is refilling from the save.
-    mov ecx, [ebx + list - vars]
-    test ecx, ecx
-    jz ps_none
-    mov ecx, [ecx + 0x194]
-    test ecx, ecx
-    jz ps_none
-    mov edx, [edi + O_ENTRY]
-    test edx, edx
-    jz ps_slot2
-    cmp ecx, [edi + O_PANEL]
-    je ps_have
-ps_slot2:
-    mov edx, [edi + O_ENTRY2]
-    test edx, edx
-    jz ps_none
-    cmp ecx, [edi + O_PANEL2]
-    je ps_have
-ps_none:
-    call any_entry
+    test dword ptr [edi + O_FLAGS], F_AWAIT
+    jz ps_next
+    mov eax, [ebx + pass_list - vars]
     test eax, eax
-    jz ps_wait
-    jmp ps_next
-ps_wait:
-    dec dword ptr [ebx + ping_at - vars]
-    jmp ps_out
-ps_have:
+    jz ps_next
+    mov ecx, [eax + 0x194]
+    test ecx, ecx
+    jz ps_next
+    call bind_get
+    test edx, edx
+    jz ps_next
     cmp dword ptr [edx + 0x200], 0
     je ps_next
     cmp word ptr [edx + 0x1fe], 0
     je ps_next
     mov [ebx + ping_ent - vars], edx
-    mov ecx, edx
+    lea edx, [ebx + ping_t0 - vars]
+    call stamp_now
+    mov ecx, [ebx + ping_ent - vars]
     inc byte ptr [ebx + cb_depth - vars]
     call issue_ping
     dec byte ptr [ebx + cb_depth - vars]
+    # A reply that ran inside PingServer cleared F_AWAIT and left the
+    # handle unread. Cancel that id so the next tick is not a 3 second wait.
+    test dword ptr [edi + O_FLAGS], F_AWAIT
+    jnz ps_out
+    mov ecx, [ebx + ping_ent - vars]
+    test ecx, ecx
+    jz ps_out
+    call cancel_ping
+    mov dword ptr [ebx + ping_ent - vars], 0
     jmp ps_out
 ps_fin:
-    mov byte ptr [ebx + ping_on - vars], 0
-    mov dword ptr [ebx + ping_ent - vars], 0
-    mov byte ptr [ebx + need_sort - vars], 1
+    call pass_finish
 ps_out:
     pop ecx
+    pop edi
+    pop esi
+    ret
+
+# ebx = vars. The walk is done. Drop rows still marked F_AWAIT, destroy
+# only that row's child on the pass page, and draw whoever answered.
+# Preserves ebx.
+pass_finish:
+    push esi
+    push edi
+    push ebp
+    mov ebp, esp
+    sub esp, 8
+    mov dword ptr [ebp - 4], 0
+    mov dword ptr [ebp - 8], 0
+    mov eax, [ebx + pass_list - vars]
+    test eax, eax
+    jz pf_pack
+    mov eax, [eax + 0x194]
+    mov [ebp - 8], eax
+pf_pack:
+    xor esi, esi
+pf_pl:
+    cmp esi, [ebx + count - vars]
+    jge pf_counted
+    imul edi, esi, ESIZE
+    lea edi, [ebx + edi + tab - vars]
+    test dword ptr [edi + O_FLAGS], F_AWAIT
+    jnz pf_drop
+    mov eax, [ebp - 4]
+    cmp eax, esi
+    je pf_held
+    push esi
+    mov esi, edi
+    mov ecx, ESIZE
+    mov eax, [ebp - 4]
+    imul eax, eax, ESIZE
+    lea edi, [ebx + eax + tab - vars]
+    cld
+    rep movsb
+    pop esi
+pf_held:
+    inc dword ptr [ebp - 4]
+    jmp pf_step
+pf_drop:
+    mov ecx, [ebp - 8]
+    test ecx, ecx
+    jz pf_zero
+    call bind_get
+    test edx, edx
+    jz pf_zero
+    push eax
+    push edx
+    mov ecx, edx
+    call cancel_ping
+    mov ecx, [esp]
+    call cancel_query
+    pop edx
+    pop eax
+    cmp dword ptr [edx + 0x1f0], -1
+    jne pf_zero
+    mov edx, [ebp - 8]
+    cmp eax, [edx + 0x190]
+    jge pf_zero
+    cmp eax, [edx + 0x1ac]
+    jg pf_zero
+    push edx
+    mov edx, [edx + 0x18c]
+    test edx, edx
+    jz pf_pop
+    push eax
+    mov ecx, eax
+    add ecx, ecx
+    cmp dword ptr [edx + ecx * 8], 0
+    pop eax
+    jz pf_pop
+    pop edx
+    mov ecx, edx
+    mov edx, eax
+    mov eax, [ecx]
+    push edx
+    call dword ptr [eax + 0x3bc]
+    jmp pf_zero
+pf_pop:
+    pop edx
+pf_zero:
+    mov dword ptr [edi + O_ENTRY], 0
+    mov dword ptr [edi + O_HANDLE], 0
+    mov dword ptr [edi + O_PANEL], 0
+    mov dword ptr [edi + O_ENTRY2], 0
+    mov dword ptr [edi + O_HANDLE2], 0
+    mov dword ptr [edi + O_PANEL2], 0
+pf_step:
+    inc esi
+    jmp pf_pl
+pf_counted:
+    mov eax, [ebp - 4]
+    mov [ebx + count - vars], eax
+    mov dword ptr [ebx + inflight - vars], 0
+    mov dword ptr [ebx + qhead - vars], 0
+    mov dword ptr [ebx + qtail - vars], 0
+    xor esi, esi
+pf_re:
+    cmp esi, [ebx + count - vars]
+    jge pf_fly
+    imul edi, esi, ESIZE
+    lea edi, [ebx + edi + tab - vars]
+    and dword ptr [edi + O_FLAGS], 0xfffffffd
+    call enqueue
+    inc esi
+    jmp pf_re
+pf_fly:
+    xor esi, esi
+pf_fly_loop:
+    cmp esi, [ebx + count - vars]
+    jge pf_paint
+    imul edi, esi, ESIZE
+    lea edi, [ebx + edi + tab - vars]
+    mov ecx, [edi + O_ENTRY]
+    test ecx, ecx
+    jz pf_fly2
+    cmp dword ptr [ecx + 0x1f0], -1
+    jne pf_fly_set
+pf_fly2:
+    mov ecx, [edi + O_ENTRY2]
+    test ecx, ecx
+    jz pf_fly_next
+    cmp dword ptr [ecx + 0x1f0], -1
+    je pf_fly_next
+pf_fly_set:
+    or dword ptr [edi + O_FLAGS], F_FLY
+    mov dword ptr [ebx + inflight - vars], 1
+pf_fly_next:
+    inc esi
+    jmp pf_fly_loop
+pf_paint:
+    mov eax, [ebx + list - vars]
+    cmp eax, [ebx + pass_list - vars]
+    jne pf_save
+    test eax, eax
+    jz pf_save
+    mov ecx, eax
+    call rebuild_visible
+pf_save:
+    call save_cache
+    mov byte ptr [ebx + did_save - vars], 1
+    mov byte ptr [ebx + ping_gate - vars], 0
+    mov dword ptr [ebx + pass_list - vars], 0
+    mov dword ptr [ebx + ping_ent - vars], 0
+    mov dword ptr [ebx + ping_at - vars], 0
+    mov esp, ebp
+    pop ebp
     pop edi
     pop esi
     ret
@@ -1608,6 +1889,12 @@ ai_loop:
     inc ecx
     jmp ai_loop
 ai_hit:
+    # The answer clears the wait. It is not a master-reply mark, and the
+    # row tick outside this callback is what draws the row.
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je ai_copy
+    and dword ptr [edi + O_FLAGS], 0xffffff7f
+ai_copy:
     mov edx, eax
     mov eax, [edx + 8]
     mov [edi + O_PING], eax
@@ -1924,26 +2211,112 @@ fdue_no:
 fdue_out:
     ret
 
-# ecx = page, ebx = vars. Paint the saved pool and arm one ping per tick.
-# Does not ask Steam or clear the list. Preserves ebx, esi, edi, ebp.
+# ebx = vars. Mark this page's visible rows and take them off the screen.
+# Widgets stay, so the ping has a callback object. Does not touch the other
+# page. Preserves ebx.
+blank_page:
+    push esi
+    push edi
+    push ebp
+    mov ebp, esp
+    sub esp, 12
+    mov eax, [ebx + mm - vars]
+    mov [ebp - 4], eax
+    mov eax, [ebx + list - vars]
+    mov [ebp - 8], eax
+    mov dword ptr [ebp - 12], 0
+    mov eax, [ebx + pass_list - vars]
+    test eax, eax
+    jz bp_restore
+    mov edx, [eax + 0x194]
+    mov [ebp - 12], edx
+    mov ecx, [ebx + held1 - vars]
+    test ecx, ecx
+    jz bp_held2
+    cmp eax, [ecx + 0x3e8]
+    je bp_adopt
+bp_held2:
+    mov ecx, [ebx + held2 - vars]
+    test ecx, ecx
+    jz bp_rows
+    cmp eax, [ecx + 0x3e8]
+    jne bp_rows
+bp_adopt:
+    call adopt_page
+bp_rows:
+    xor esi, esi
+bp_loop:
+    cmp esi, [ebx + count - vars]
+    jge bp_hide
+    imul edi, esi, ESIZE
+    lea edi, [ebx + edi + tab - vars]
+    mov eax, [ebx + list - vars]
+    cmp eax, [ebx + pass_list - vars]
+    jne bp_bound
+    call should_show
+    test eax, eax
+    jnz bp_mark
+    # A master reply still in flight shows untagged rows. should_show
+    # rejects those, and they are part of this pass when they sit here.
+    cmp byte ptr [ebx + in_list - vars], 0
+    je bp_clear
+    test dword ptr [edi + O_FLAGS], F_PL
+    jnz bp_clear
+    jmp bp_bound
+bp_bound:
+    mov ecx, [ebp - 12]
+    call bind_get
+    test edx, edx
+    jz bp_clear
+bp_mark:
+    or dword ptr [edi + O_FLAGS], F_AWAIT
+    jmp bp_next
+bp_clear:
+    and dword ptr [edi + O_FLAGS], 0xffffff7f
+bp_next:
+    inc esi
+    jmp bp_loop
+bp_hide:
+    mov ecx, [ebp - 12]
+    test ecx, ecx
+    jz bp_time
+    mov dword ptr [ecx + 0x1c0], 0
+    call hide_outside
+bp_time:
+    lea edx, [ebx + pass_t0 - vars]
+    call stamp_now
+bp_restore:
+    mov eax, [ebp - 4]
+    mov [ebx + mm - vars], eax
+    mov eax, [ebp - 8]
+    mov [ebx + list - vars], eax
+    mov esp, ebp
+    pop ebp
+    pop edi
+    pop esi
+    ret
+
+# ecx = page, ebx = vars. Blank this page and arm one ping per tick.
+# Does not ask Steam. Does not call prepare, invalidate, or the list-clear
+# continuations. A click inside a callback waits for the row tick to hide.
+# Preserves ebx, esi, edi, ebp.
 soft_ping:
     push esi
     push edi
     push ebp
     call adopt_page
+    call stop_ping
+    mov eax, [ebx + list - vars]
+    mov [ebx + pass_list - vars], eax
+    mov byte ptr [ebx + ping_gate - vars], 1
     cmp byte ptr [ebx + cb_depth - vars], 0
     jne sping_defer
-    call spawn_missing
-    mov ecx, [ebx + list - vars]
-    call rebuild_visible
-    jmp sping_arm
-sping_defer:
-    mov byte ptr [ebx + need_paint - vars], 1
-sping_arm:
-    call stop_ping
-    mov byte ptr [ebx + ping_on - vars], 1
+    call blank_page
     mov dword ptr [ebx + ping_at - vars], 0
-    mov byte ptr [ebx + state - vars], 2
+    jmp sping_out
+sping_defer:
+    mov dword ptr [ebx + ping_at - vars], -1
+sping_out:
     pop ebp
     pop edi
     pop esi
@@ -1978,9 +2351,18 @@ hr_go:
     mov ecx, [esi + 0x3e8]
     jmp R_CLEAR
 hr_inflight:
+    # The open page is the one this request is filling. Blank it now.
+    # The walk waits until the reply leaves state 1.
     mov ecx, [esi + 0x3e8]
     cmp ecx, [eax + refreshing - vars]
-    je hr_abort
+    jne hr_other
+    push ebx
+    mov ebx, eax
+    mov ecx, esi
+    call soft_ping
+    pop ebx
+    jmp hr_abort
+hr_other:
     push ebx
     mov ecx, esi
     call ensure_page
@@ -2176,6 +2558,9 @@ hrq_keep:
     # row tick that follows this empty reply.
     mov byte ptr [ebx + did_save - vars], 1
 hrq_paint:
+    # A refresh the user already started owns the page.
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    jne hrq_done
     cmp byte ptr [ebx + cb_depth - vars], 0
     jne hrq_defer
     call restore_paint
@@ -3460,6 +3845,13 @@ rv_scan_next:
     inc ecx
     jmp rv_scan
 rv_scanned:
+    # This refresh owns the page. Do not leave the vector Steam just filled.
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je rv_decide
+    mov eax, [ebp - 4]
+    cmp eax, [ebx + pass_list - vars]
+    je rv_fill
+rv_decide:
     # A Multiplayer page has its own list panel. Row handles saved for Coop
     # are indexes into that other panel. Build widgets on this panel instead
     # of copying those indexes. The list being refreshed keeps the rows Steam
@@ -3550,6 +3942,16 @@ rv_add:
     call should_show
     test eax, eax
     jz rv_next
+    # Hide only rows this pass has not heard from, and only on its page.
+    # The other page shares this rebuild and does not look at the bit.
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je rv_child
+    mov eax, [ebp - 4]
+    cmp eax, [ebx + pass_list - vars]
+    jne rv_child
+    test dword ptr [edi + O_FLAGS], F_AWAIT
+    jnz rv_next
+rv_child:
     call row_child
     test eax, eax
     jz rv_next
@@ -4615,6 +5017,20 @@ hs_q:
     mov ecx, ESIZE
     div ecx
     mov esi, eax
+    # An arrival during the pass stays in the pool and off this page.
+    # Hiding here is inside ServerResponded, which collapses the list.
+    # The next tick's rebuild leaves the row out.
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je hs_q_go
+    mov eax, [ebx + pass_list - vars]
+    test eax, eax
+    jz hs_q_go
+    mov ecx, [eax + 0x194]
+    call bind_get
+    test edx, edx
+    jz hs_q_go
+    or dword ptr [edi + O_FLAGS], F_AWAIT
+hs_q_go:
     call enqueue
     jmp hs_leave
 hs_cap:
@@ -4862,10 +5278,80 @@ tr_out:
     pop ebx
     ret
 
-# CServerListEntry tick. VGUI calls this for every row, selected or not.
-# pump runs once per curtime value. Later ticks in that frame still run
-# the original Think. One ServerRules is started from pump, never from a
-# Steam callback. ecx is the entry and has to reach the replayed prologue.
+# Client frame. HudUpdate calls the getter at 0x101e5f20. That getter ignores
+# the double the caller left on the stack and returns with ret, so this
+# wrapper restores every register and jumps there. It does not pop the
+# double. The walk runs only while a pass is open. ecx on entry is the
+# client object and has to reach the getter unchanged.
+.globl hook_frame
+hook_frame:
+    push eax
+    push ecx
+    push edx
+    push ebx
+    push esi
+    push edi
+    push ebp
+    call base
+    mov ebx, eax
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je hf_leave
+    cmp byte ptr [ebx + cb_depth - vars], 0
+    jne hf_leave
+    cmp byte ptr [ebx + in_pump - vars], 0
+    jne hf_leave
+    call pump
+hf_leave:
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    pop edx
+    pop ecx
+    pop eax
+    jmp 0x101e5f20
+
+# Browser page Think. The thunk at 0x1023bd20 jumps to Panel::Think.
+# The client frame is what advances the pass. This pumps the same walk when
+# this page's Think runs and its list is the open pass.
+# ecx stays the page for the base Think. Preserves ebx, esi, edi, ebp.
+.globl hook_page_think
+hook_page_think:
+    push ebx
+    push esi
+    push edi
+    push ebp
+    push ecx
+    call base
+    mov ebx, eax
+    pop ecx
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je hpt_leave
+    cmp byte ptr [ebx + cb_depth - vars], 0
+    jne hpt_leave
+    cmp byte ptr [ebx + in_pump - vars], 0
+    jne hpt_leave
+    mov eax, [ebx + pass_list - vars]
+    test eax, eax
+    jz hpt_leave
+    cmp eax, [ecx + 0x3e8]
+    jne hpt_leave
+    call adopt_page
+    push ecx
+    call pump
+    pop ecx
+hpt_leave:
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    jmp 0x103fbe50
+
+# CServerListEntry tick. The client frame advances the pass. A visible row
+# still ticks, and this hook pumps once per curtime value. Later ticks in
+# that frame still run the original Think. One ServerRules is started from
+# pump, never from a Steam callback. ecx is the entry and has to reach the
+# replayed prologue.
 .globl hook_think
 hook_think:
     push ecx
@@ -5240,6 +5726,10 @@ hook_complete:
     call base
     mov ebx, eax
     mov byte ptr [ebx + in_list - vars], 0
+    # The user already blanked this page. Do not compact it and do not
+    # paint the save. The walk starts now that state is no longer 1.
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    jne hc_pass
     cmp dword ptr [ebx + responded - vars], 0
     jle hc_empty
     # Spam increments responded and never sets F_SEEN. Keep the pool.
@@ -5252,10 +5742,15 @@ hook_complete:
     mov byte ptr [ebx + logged - vars], 0
     mov byte ptr [ebx + need_paint - vars], 0
     mov byte ptr [ebx + want_auto - vars], 0
-    mov byte ptr [ebx + ping_on - vars], 0
+    jmp hc_end
+hc_pass:
+    mov byte ptr [ebx + state - vars], 2
+    mov byte ptr [ebx + need_paint - vars], 0
+    mov byte ptr [ebx + want_auto - vars], 0
     jmp hc_end
 hc_empty:
-    # An empty reply must not compact the saved servers away.
+    # An empty reply must not compact the saved servers away, and it does
+    # not start a ping pass.
     cmp dword ptr [ebx + count - vars], 0
     jg hc_keep
     mov byte ptr [ebx + loaded - vars], 0
@@ -5265,11 +5760,7 @@ hc_empty:
 hc_keep:
     mov byte ptr [ebx + state - vars], 2
     mov byte ptr [ebx + want_auto - vars], 0
-    mov byte ptr [ebx + ping_on - vars], 1
-    mov dword ptr [ebx + ping_at - vars], 0
     call log_saved
-    # The reply's own rebuild has already cleared the index. Widgets can
-    # still be on the page, so the refill has to run even when they are.
     mov byte ptr [ebx + need_paint - vars], 1
     jmp hc_end
 hc_none:
@@ -5287,6 +5778,14 @@ hc_end:
     je hc_ret
     cmp byte ptr [ebx + in_req - vars], 0
     jne hc_ret
+    cmp byte ptr [ebx + ping_gate - vars], 0
+    je hc_restore
+    mov eax, [ebx + list - vars]
+    cmp eax, [ebx + pass_list - vars]
+    jne hc_restore
+    mov byte ptr [ebx + need_paint - vars], 0
+    jmp hc_ret
+hc_restore:
     call restore_paint
     test eax, eax
     jz hc_ret
@@ -6466,7 +6965,9 @@ jb_put:
     ret
 
 # ebx = vars. Rewrites menu_servers.js from the menu table, not the browser
-# table. mq_done selects the finished marker. Preserves ebx, esi, edi, ebp.
+# table. mq_done selects the finished marker. While a refresh is waiting
+# the finished marker stays clear, and every saved row is still written.
+# Preserves ebx, esi, edi, ebp.
 menu_flush:
     push esi
     push edi
@@ -6478,6 +6979,10 @@ menu_flush:
     mov ebp, eax
     mov [ebx + js_out - vars], eax
     mov al, [ebx + mq_done - vars]
+    cmp byte ptr [ebx + mq_pend - vars], 0
+    je mfu_banner
+    xor al, al
+mfu_banner:
     call js_banner
     xor esi, esi
 mfu_loop:
@@ -6556,9 +7061,10 @@ mr_out:
     ret
 
 # The browser is about to send its own master request. Drop the menu
-# request first. A list that has not finished is published as-is, so the
-# page does not stay on "Checking servers." Preserves ebx, esi, edi, ebp,
-# and ecx.
+# request first. A refresh still waiting is put back to the list published
+# before it started, so a half-merged table is not what the page keeps. A
+# first load that has not finished is published as-is, so the page does not
+# stay on "Checking servers." Preserves ebx, esi, edi, ebp, and ecx.
 menu_cancel:
     push ebx
     push esi
@@ -6568,10 +7074,15 @@ menu_cancel:
     call base
     mov ebx, eax
     mov byte ptr [ebx + mq_stop - vars], 1
-    # A refresh still waiting on Steam must not compact the menu table
-    # when this browser request finishes the menu callback.
+    mov al, [ebx + mq_pend - vars]
     mov byte ptr [ebx + mq_pend - vars], 0
     call menu_release
+    test al, al
+    jz mc_idle
+    call menu_restore
+    call menu_flush
+    jmp mc_out
+mc_idle:
     cmp byte ptr [ebx + js_once - vars], 0
     je mc_out
     cmp byte ptr [ebx + mq_done - vars], 0
@@ -7653,8 +8164,8 @@ mn_fill:
     mov ecx, ebp
     call grab_mode
     pop edi
-    # A refresh uses this bit to tell new rows from the list it must keep
-    # until the reply finishes. The first query never compacts on it.
+    # A refresh publishes this row once the bit is set. The finish drops
+    # rows that never got it. The first query never compacts on it.
     or dword ptr [edi + O_FLAGS], F_SEEN
     call menu_flush
     jmp mn_out
@@ -7662,6 +8173,10 @@ mn_empty:
 mn_drop:
     cmp esi, -1
     je mn_out
+    # A refresh still has the saved row. Deleting it here is what cleared
+    # the page before the reply could confirm the server.
+    cmp byte ptr [ebx + mq_pend - vars], 0
+    jne mn_out
     call menu_remove
     call menu_flush
 mn_out:
@@ -7896,9 +8411,17 @@ mcp_have:
     mov byte ptr [ebx + mq_done - vars], 1
     cmp byte ptr [ebx + mq_pend - vars], 0
     je mcp_flush
-    # No kept row leaves the previous menu table in place. A real reply
-    # drops only the rows this answer did not include.
+    # A reply that confirmed none of the saved servers puts that list back.
+    # A reply that confirmed one drops only the saved rows it did not include.
     mov byte ptr [ebx + mq_pend - vars], 0
+    cmp dword ptr [ebx + mstage_n - vars], 0
+    je mcp_pack
+    call menu_kept
+    test eax, eax
+    jnz mcp_pack
+    call menu_restore
+    jmp mcp_flush
+mcp_pack:
     call menu_compact_seen
 mcp_flush:
     call menu_flush
@@ -8011,6 +8534,39 @@ rad_leave:
     pop ebx
     ret
 
+# ebx = vars. eax = 1 when a server from the refresh snapshot is back in
+# the menu table and this reply marked it. Preserves ebx, esi, edi, ebp.
+menu_kept:
+    push esi
+    push edi
+    push ebp
+    xor ebp, ebp
+mk_loop:
+    cmp ebp, [ebx + mstage_n - vars]
+    jge mk_no
+    imul edi, ebp, ESIZE
+    lea edi, [ebx + edi + mstage - vars]
+    mov eax, [edi + O_IP]
+    movzx edx, word ptr [edi + O_CPORT]
+    call menu_lookup
+    cmp esi, -1
+    je mk_next
+    test dword ptr [edi + O_FLAGS], F_SEEN
+    jnz mk_yes
+mk_next:
+    inc ebp
+    jmp mk_loop
+mk_yes:
+    mov eax, 1
+    jmp mk_done
+mk_no:
+    xor eax, eax
+mk_done:
+    pop ebp
+    pop edi
+    pop esi
+    ret
+
 # ebx = vars. A refresh that kept at least one row drops the rows this
 # answer did not include. No kept row leaves the previous table alone.
 # Preserves ebx, esi, edi, ebp.
@@ -8063,10 +8619,71 @@ mcs_out:
     pop esi
     ret
 
-# Ask Steam for the menu list again. The table stays until a row is kept,
-# and a refused reply publishes the previous list. Does not call menu_begin:
-# that zeros the table and flushes it before Steam answers. Preserves
+# ebx = vars. Copy the published menu table aside. A cancelled refresh
+# copies it back. Preserves ebx, esi, edi, ebp.
+menu_snap:
+    push esi
+    push edi
+    push ecx
+    mov eax, [ebx + mcount - vars]
+    mov [ebx + mstage_n - vars], eax
+    lea esi, [ebx + mtab - vars]
+    lea edi, [ebx + mstage - vars]
+    imul ecx, eax, ESIZE
+    cld
+    rep movsb
+    pop ecx
+    pop edi
+    pop esi
+    ret
+
+# ebx = vars. Put the snapshot back over the menu table. Preserves
 # ebx, esi, edi, ebp.
+menu_restore:
+    push esi
+    push edi
+    push ecx
+    mov eax, [ebx + mstage_n - vars]
+    mov [ebx + mcount - vars], eax
+    lea esi, [ebx + mstage - vars]
+    lea edi, [ebx + mtab - vars]
+    imul ecx, eax, ESIZE
+    cld
+    rep movsb
+    pop ecx
+    pop edi
+    pop esi
+    ret
+
+# ebx = vars. Publish an empty menu list without changing the table.
+# menu_refresh does not call this. Preserves ebx, esi, edi, ebp.
+menu_blank:
+    push esi
+    push edi
+    push ebp
+    call js_open
+    test eax, eax
+    jz mbk_out
+    mov ebp, eax
+    mov [ebx + js_out - vars], eax
+    xor al, al
+    call js_banner
+    lea_va esi, s_js_tail
+    call js_puts
+    push dword ptr [ebx + js_out - vars]
+    call_iat IAT_CLOSE
+    mov dword ptr [ebx + js_out - vars], 0
+mbk_out:
+    pop ebp
+    pop edi
+    pop esi
+    ret
+
+# Ask Steam for the menu list again. Saved servers stay on the page. A reply
+# that confirms one of them drops only the saved rows it did not include.
+# A reply that confirms none of them, and a refused request, publish the
+# previous list. Does not call menu_begin: that zeros the table and flushes
+# it before Steam answers. Preserves ebx, esi, edi, ebp.
 menu_refresh:
     push ebx
     push esi
@@ -8085,6 +8702,7 @@ menu_refresh:
     call menu_release
     mov byte ptr [ebx + mq_stop - vars], 0
     mov byte ptr [ebx + mq_listed - vars], 0
+    call menu_snap
     xor esi, esi
 mrf_clr:
     cmp esi, [ebx + mcount - vars]
@@ -8121,6 +8739,8 @@ mrf_fail:
     mov byte ptr [ebx + mq_starting - vars], 0
     mov byte ptr [ebx + mq_pend - vars], 0
     mov byte ptr [ebx + mq_listed - vars], 1
+    call menu_restore
+    call menu_flush
 mrf_out:
     pop ebp
     pop edi
@@ -9351,7 +9971,8 @@ refreshing: .long 0
 need_paint: .byte 0
 want_auto: .byte 0
 in_req: .byte 0
-ping_on: .byte 0
+# 0 idle. 1 while this page's refresh is waiting on pings.
+ping_gate: .byte 0
 need_sort: .byte 0
 # Arrival ordering is the only caller that sorts while state is 1.
 sort_force: .byte 0
@@ -9373,6 +9994,9 @@ lay_gap: .long 0x3e4ccccd
 full_time: .long 0
 # 30 seconds between full master updates.
 full_gap: .long 0x41f00000
+# 3 seconds. A ping that does not return, and a rules query still in
+# flight when a pass starts, wait this long.
+ping_lim: .long 0x40400000
 full_ok: .byte 0
 # 1 when req_pl is the playlist name FILTERBUILD just sent.
 req_scoped: .byte 0
@@ -9380,6 +10004,12 @@ req_scoped: .byte 0
 req_pl: .space 64
 ping_at: .long 0
 ping_ent: .long 0
+# List this pass is refreshing. 0 when idle.
+pass_list: .long 0
+# curtime when the current ping was sent.
+ping_t0: .long 0
+# curtime when the page was blanked.
+pass_t0: .long 0
 settled: .long 0
 settle_try: .long 0
 # hook_alloc borrows mm and list for the page that owns the reply.
@@ -9534,6 +10164,9 @@ mq_depth: .byte 0
 mq_pend: .byte 0
 .balign 4
 mtab: .space MMAX * ESIZE
+# Published menu table at the start of a refresh. Cancel copies it back.
+mstage_n: .long 0
+mstage: .space MMAX * ESIZE
 mfilt: .space 0x800
 .balign 4
 fcount: .long 0

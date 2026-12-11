@@ -4,11 +4,11 @@
 Caption command copies are bounded in this same cave.
 
 - Original sha256 `10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80`
-- Patched sha256 `590b96ebbe986b8b3ad4b65de43039f0682554bacc6ded049ce2fe98473e80b4`
-- Original size `7747528` patched size `7994368`
-- Code section `.sbc` VA `0x108a3000` file `0x760e00` bytes `57484`
-- Data section `.sbd` VA `0x108b3000` file `0x76f000` bytes `199588`
-- SizeOfImage `0x8e4000` checksum `0x7a73f6`
+- Patched sha256 `96b847ce8b3ab05d0d824fc4cea4a32c601973ea86d6350222873773c7ad21a8`
+- Original size `7747528` patched size `8028160`
+- Code section `.sbc` VA `0x108a3000` file `0x760e00` bytes `59084`
+- Data section `.sbd` VA `0x108b3000` file `0x76f600` bytes `231876`
+- SizeOfImage `0x8ec000` checksum `0x7b705b`
 - Authenticode directory cleared. The original signature cannot cover a patched image.
 
 Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with `90`.
@@ -28,135 +28,141 @@ Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with
 - `0x10224670` nop named playlist master key
   - original `e8abc8ffff`
   - patched `9090909090`
-- `0x102214f7` refresh is one request -> hook_refresh 0x108a43cb
+- `0x102214f7` refresh is one request -> hook_refresh 0x108a4834
   - original `8b8ee8030000`
-  - patched `e9cf2e680090`
-- `0x102229c3` filter change stays local -> hook_filter 0x108a4430
+  - patched `e93833680090`
+- `0x102229c3` filter change stays local -> hook_filter 0x108a48a6
   - original `8b8fe8030000`
-  - patched `e9681a680090`
-- `0x10223c0b` playlist command stays local -> hook_playlist 0x108a44b9
+  - patched `e9de1e680090`
+- `0x10223c0b` playlist command stays local -> hook_playlist 0x108a492f
   - original `8b8fe8030000`
-  - patched `e9a908680090`
-- `0x1020c338` page show shares the server list -> hook_show 0x108a46bd
+  - patched `e91f0d680090`
+- `0x1020c338` page show shares the server list -> hook_show 0x108a4b3c
   - original `ff9060040000`
-  - patched `e98083690090`
-- `0x1020177a` all default coop sorts first -> hook_rank 0x108a42fa
+  - patched `e9ff87690090`
+- `0x1020177a` all default coop sorts first -> hook_rank 0x108a466b
   - original `5f5e8bc35b8be55dc21000`
-  - patched `e97b2b6a00909090909090`
-- `0x1023f630` refresh finished -> hook_complete 0x108a63c5
+  - patched `e9ec2e6a00909090909090`
+- `0x1023f630` refresh finished -> hook_complete 0x108a692f
   - original `566830ba5810`
-  - patched `e9906d660090`
-- `0x102224ce` playlist row click -> hook_click 0x108a4542
+  - patched `e9fa72660090`
+- `0x102224ce` playlist row click -> hook_click 0x108a49b8
   - original `e81df0ffff`
-  - patched `e86f206800`
-- `0x1022153f` refresh master call -> hook_req 0x108a459f
+  - patched `e8e5246800`
+- `0x1022153f` refresh master call -> hook_req 0x108a4a15
   - original `e8acf30100`
-  - patched `e85b306800`
-- `0x10222a0b` filter master call -> hook_req 0x108a459f
+  - patched `e8d1346800`
+- `0x10222a0b` filter master call -> hook_req 0x108a4a15
   - original `e8e0de0100`
-  - patched `e88f1b6800`
-- `0x10223c53` playlist master call -> hook_req 0x108a459f
+  - patched `e805206800`
+- `0x10223c53` playlist master call -> hook_req 0x108a4a15
   - original `e898cc0100`
-  - patched `e847096800`
-- `0x102224dd` gamemode click refilters -> hook_refilter 0x108a4680
+  - patched `e8bd0d6800`
+- `0x102224dd` gamemode click refilters -> hook_refilter 0x108a4aff
   - original `e8fe210000`
-  - patched `e89e216800`
-- `0x10222a1a` soft filter refilters -> hook_refilter 0x108a4680
+  - patched `e81d266800`
+- `0x10222a1a` soft filter refilters -> hook_refilter 0x108a4aff
   - original `e8c11c0000`
-  - patched `e8611c6800`
-- `0x1024030a` row visibility follows playlist -> hook_vis 0x108a58e8
+  - patched `e8e0206800`
+- `0x1024030a` row visibility follows playlist -> hook_vis 0x108a5da0
   - original `84c0884609`
-  - patched `e9d9556600`
-- `0x10240326` record a live row -> hook_sr 0x108a5bfc
+  - patched `e9915a6600`
+- `0x10240326` record a live row -> hook_sr 0x108a60b4
   - original `e8550b0000`
-  - patched `e8d1586600`
-- `0x10240e80` status count matches visible rows -> hook_post 0x108a6391
+  - patched `e8895d6600`
+- `0x10240e80` status count matches visible rows -> hook_post 0x108a68fb
   - original `558bec81ec34010000`
-  - patched `e90c55660090909090`
-- `0x10240280` skip a filtered row constructor -> hook_alloc 0x108a5a8c
+  - patched `e9765a660090909090`
+- `0x10240280` skip a filtered row constructor -> hook_alloc 0x108a5f44
   - original `6818020000`
-  - patched `e907586600`
-- `0x1023fe40` read sv_playlist -> hook_rules 0x108a6016
+  - patched `e9bf5c6600`
+- `0x1023fe40` read sv_playlist -> hook_rules 0x108a6580
   - original `558bec81ec28020000`
-  - patched `e9d161660090909090`
-- `0x1024002f` rules reply returns -> hook_rules_epi 0x108a6122
+  - patched `e93b67660090909090`
+- `0x1024002f` rules reply returns -> hook_rules_epi 0x108a668c
   - original `8be55dc20800`
-  - patched `e9ee60660090`
-- `0x1023fd00` rules failure skips row text -> hook_fail_head 0x108a60fe
+  - patched `e95866660090`
+- `0x1023fd00` rules failure skips row text -> hook_fail_head 0x108a6668
   - original `558bec81ec10010000`
-  - patched `e9f963660090909090`
-- `0x1023fdf8` rules query failed -> hook_fail 0x108a6135
+  - patched `e96369660090909090`
+- `0x1023fdf8` rules query failed -> hook_fail 0x108a669f
   - original `5f5e5b8be55dc3`
-  - patched `e9386366009090`
-- `0x1023fe30` rules query finished -> hook_done 0x108a6141
+  - patched `e9a26866009090`
+- `0x1023fe30` rules query finished -> hook_done 0x108a66ab
   - original `5ec3cccccc`
-  - patched `e90c636600`
-- `0x1023f130` entry tick starts one rules query -> hook_think 0x108a5fca
+  - patched `e976686600`
+- `0x1023f130` entry tick starts one rules query -> hook_think 0x108a6534
   - original `558bec51568bf1`
-  - patched `e9956e66009090`
-- `0x1023dde7` sort keeps playlist rows -> hook_sort 0x108a57b4
+  - patched `e9ff7366009090`
+- `0x100e346f` client frame runs the ping pass -> hook_frame 0x108a64ab
+  - original `e8ac2a1000`
+  - patched `e837307c00`
+- `0x1023bd20` page tick runs the ping pass -> hook_page_think 0x108a64e5
+  - original `e92b011c00`
+  - patched `e9c0a76600`
+- `0x1023dde7` sort keeps playlist rows -> hook_sort 0x108a5c6c
   - original `e834280000`
-  - patched `e8c8796600`
-- `0x1023ec20` sort header keeps playlist rows -> hook_sort 0x108a57b4
+  - patched `e8807e6600`
+- `0x1023ec20` sort header keeps playlist rows -> hook_sort 0x108a5c6c
   - original `e8fb190000`
-  - patched `e88f6b6600`
-- `0x1023ec3e` sort header toggle keeps playlist rows -> hook_sort 0x108a57b4
+  - patched `e847706600`
+- `0x1023ec3e` sort header toggle keeps playlist rows -> hook_sort 0x108a5c6c
   - original `e8dd190000`
-  - patched `e8716b6600`
-- `0x10240340` new row sort keeps playlist rows -> hook_sort 0x108a57b4
+  - patched `e829706600`
+- `0x10240340` new row sort keeps playlist rows -> hook_sort 0x108a5c6c
   - original `e8db020000`
-  - patched `e86f546600`
-- `0x10240350` ping reply updates the saved row -> hook_ping 0x108a4104
+  - patched `e827596600`
+- `0x10240350` ping reply updates the saved row -> hook_ping 0x108a4475
   - original `558bec5156`
-  - patched `e9af3d6600`
-- `0x101416f0` bound caption splitter -> cc_split 0x108a92c6
+  - patched `e920416600`
+- `0x101416f0` bound caption splitter -> cc_split 0x108a998e
   - original `558bec538b5d08`
-  - patched `e9d17b76009090`
-- `0x1013e258` bound len cmd -> cc_store_hi 0x108a92a3
+  - patched `e9998276009090`
+- `0x1013e258` bound len cmd -> cc_store_hi 0x108a996b
   - original `66890e83c602`
-  - patched `e846b0760090`
-- `0x1013e28c` bound len args -> cc_store_lo 0x108a92b3
+  - patched `e80eb7760090`
+- `0x1013e28c` bound len args -> cc_store_lo 0x108a997b
   - original `66890a83c202`
-  - patched `e822b0760090`
-- `0x1013e408` bound norepeat cmd -> cc_store_hi 0x108a92a3
+  - patched `e8eab6760090`
+- `0x1013e408` bound norepeat cmd -> cc_store_hi 0x108a996b
   - original `66890e83c602`
-  - patched `e896ae760090`
-- `0x1013e43c` bound norepeat args -> cc_store_lo 0x108a92b3
+  - patched `e85eb5760090`
+- `0x1013e43c` bound norepeat args -> cc_store_lo 0x108a997b
   - original `66890a83c202`
-  - patched `e872ae760090`
-- `0x10141871` bound name cmd -> cc_store_hi 0x108a92a3
+  - patched `e83ab5760090`
+- `0x10141871` bound name cmd -> cc_store_hi 0x108a996b
   - original `66890e83c602`
-  - patched `e82d7a760090`
-- `0x10226c21` menu stats read steam -> hook_menu 0x108a868e
+  - patched `e8f580760090`
+- `0x10226c21` menu stats read steam -> hook_menu 0x108a8d56
   - original `80beb1010000000f84b402000080beb0010000000f85a7020000a1f06164108d55e457528b48048b01ff50088d45e4b9e865731050e8253305008bf8c686b00100000185ff0f8475020000`
-  - patched `e9681a680090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090`
-- `0x10226e9a` menu stats keep the model -> hook_model 0x108a886b
+  - patched `e93021680090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090`
+- `0x10226e9a` menu stats keep the model -> hook_model 0x108a8f33
   - original `8b96a8010000`
-  - patched `e9cc19680090`
-- `0x1020a67d` menu version includes the patch -> hook_version 0x108a888b
+  - patched `e99420680090`
+- `0x1020a67d` menu version includes the patch -> hook_version 0x108a8f53
   - original `8b0d58bd7510`
-  - patched `e909e2690090`
-- `0x10232790` menu favorite link -> hook_url 0x108a7d7b
+  - patched `e9d1e8690090`
+- `0x10232790` menu favorite link -> hook_url 0x108a8332
   - original `558bec81ec0c010000`
-  - patched `e9e655670090909090`
-- `0x10201850` pvp playlist max 48 -> hook_maxplayers 0x108a88d5
+  - patched `e99d5b670090909090`
+- `0x10201850` pvp playlist max 48 -> hook_maxplayers 0x108a8f9d
   - original `8b899c02000085c975048d4131c36a31681cb45610e816fd1d00c3`
-  - patched `e980706a0090909090909090909090909090909090909090909090`
-- `0x101382e0` muted player chat -> hook_chat 0x108a89d2
+  - patched `e948776a0090909090909090909090909090909090909090909090`
+- `0x101382e0` muted player chat -> hook_chat 0x108a909a
   - original `558becb8e0100000`
-  - patched `e9ed067700909090`
-- `0x10225b80` settings InsFix tab -> hook_opt 0x108a8e70
+  - patched `e9b50d7700909090`
+- `0x10225b80` settings InsFix tab -> hook_opt 0x108a9538
   - original `558bec568bf1`
-  - patched `e9eb32680090`
-- `0x102157c0` empty settings row does not crash -> hook_cycle 0x108a8c81
+  - patched `e9b339680090`
+- `0x102157c0` empty settings row does not crash -> hook_cycle 0x108a9349
   - original `558bec33c0394508`
-  - patched `e9bc346900909090`
-- `0x10211140` game settings spam choice -> hook_gs_cmd 0x108a8c9b
+  - patched `e9843b6900909090`
+- `0x10211140` game settings spam choice -> hook_gs_cmd 0x108a9363
   - original `558bec83ec10`
-  - patched `e9567b690090`
-- `0x10211079` game settings spam highlight -> hook_gs_sync 0x108a8e43
+  - patched `e91e82690090`
+- `0x10211079` game settings spam highlight -> hook_gs_sync 0x108a950b
   - original `e8329bffff`
-  - patched `e9c57d6900`
+  - patched `e98d846900`
 - `0x1027bcfe` steam upload ignores sv_cheats
   - original `7415`
   - patched `eb15`

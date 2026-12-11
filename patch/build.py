@@ -68,6 +68,13 @@ SITES = [
     ("rules query failed", 0x1023FDF8, "5f5e5b8be55dc3", "jmp", 7, "hook_fail"),
     ("rules query finished", 0x1023FE30, "5ec3cccccc", "jmp", 5, "hook_done"),
     ("entry tick starts one rules query", 0x1023F130, "558bec51568bf1", "jmp", 7, "hook_think"),
+    # HudUpdate calls this getter on the host frame. The getter ignores the
+    # double left on the stack and returns with ret. The cave jumps to it
+    # and must not pop that double. This is the pass while rows are hidden.
+    ("client frame runs the ping pass", 0x100E346F, "e8ac2a1000", "call", 5, "hook_frame"),
+    # Backup. The page Think is a 5-byte tail jump to Panel::Think. The cave
+    # jumps to Panel::Think itself. The client frame is the pass.
+    ("page tick runs the ping pass", 0x1023BD20, "e92b011c00", "jmp", 5, "hook_page_think"),
     ("sort keeps playlist rows", 0x1023DDE7, "e834280000", "call", 5, "hook_sort"),
     ("sort header keeps playlist rows", 0x1023EC20, "e8fb190000", "call", 5, "hook_sort"),
     ("sort header toggle keeps playlist rows", 0x1023EC3E, "e8dd190000", "call", 5, "hook_sort"),
