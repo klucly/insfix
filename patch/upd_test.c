@@ -193,9 +193,9 @@ static int ends_with(const char *url, const char *tail) {
 }
 
 static int url_is_meta(const char *url) {
-    if (ends_with(url, "manifest.json.minisig")) return 1;
+    if (ends_with(url, "manifest.json.insig")) return 1;
     if (ends_with(url, "manifest.json")) return 1;
-    if (ends_with(url, "news.json.minisig")) return 1;
+    if (ends_with(url, "news.json.insig")) return 1;
     if (ends_with(url, "news.json")) return 1;
     return 0;
 }

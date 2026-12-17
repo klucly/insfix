@@ -1,4 +1,5 @@
-/* Unkeyed BLAKE2b-512, one shot. This is the minisign "ED" prehash
+/* Unkeyed BLAKE2b-512, one shot. The host test still checks this hash.
+   The cave does not link this file. Minisign "ED" is not an accepted update.
    (libsodium crypto_generichash, 64 bytes), not RFC Ed25519ph. */
 
 static unsigned long long b2_rotr(unsigned long long x, unsigned n) {

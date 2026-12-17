@@ -1,14 +1,12 @@
 /* Signed update check.
-   TEMPORARY TEST KEY. The public key and the manifest URL are generated
-   into upd_embed.h from update/keys. Replace that key before any real
-   release. The page never chooses the download. This code asks only for
-   the baked sources, checks the signature, then uses the URL inside it.
-   The page has no update button and does not show an offered name.
-   Nothing is fetched unless insfix.dev exists in the game directory.
-   When it does, the dev server is tried first, then the GitHub release,
-   and boot installs a newer build. A source
-   that does not verify is skipped. HTTPS is accepted only for the
-   GitHub host. The page never chooses a URL. */
+   Two FIDO Ed25519 credentials are generated into upd_embed.h.
+   The page never chooses the download. This code asks only for
+   the baked sources, checks the assertion, then uses the URL inside it.
+   The page shows the update state beside Refresh. Every boot asks the
+   LAN dev server, then the GitHub release. A newer build stays on the
+   Update button until the click installs it. A source that does not
+   verify is skipped.
+   HTTPS is accepted only for the GitHub host. */
 
 #include "upd.h"
 #include "upd_embed.h"
@@ -18,7 +16,6 @@ extern int crypto_sign_ed25519_tweet_open(unsigned char *m, unsigned long long *
                                           const unsigned char *sm, unsigned long long n,
                                           const unsigned char *pk);
 void sha256(unsigned char out[32], const unsigned char *in, unsigned long long n);
-void blake2b_512(unsigned char out[64], const unsigned char *in, unsigned long long n);
 
 enum {
     MAN_CAP = 4096,
@@ -29,20 +26,26 @@ enum {
     RES_CAP = 16u * 1024u,
     PATH_CAP = 520,
     LABEL_CAP = 48,
-    COMMENT_CAP = 256
+    /* IFA1: magic, credential id, 37-byte authenticatorData, 64-byte signature. */
+    CRED_LEN = 48,
+    AUTH_LEN = 37,
+    ASSERT_LEN = 4 + CRED_LEN + AUTH_LEN + 64,
+    /* authenticatorData || SHA-256(clientDataJSON). Not the manifest itself. */
+    SIGNED_MAX = AUTH_LEN + 32,
+    CD_LEN = 118
 };
 
+/* crypto_sign_open copies the whole signed package into the output
+   before it writes the message back, so opened is as large as sm. */
 struct scratch {
     unsigned char man[MAN_CAP];
     unsigned char news[NEWS_CAP];
     unsigned char sig[SIG_CAP];
-    unsigned char sm[NEWS_CAP + 64];
-    unsigned char opened[NEWS_CAP + 64];
-    unsigned char gmsg[64 + COMMENT_CAP];
-    unsigned char pre[64];
+    unsigned char sm[64 + SIGNED_MAX];
+    unsigned char opened[64 + SIGNED_MAX];
+    unsigned char cd[CD_LEN];
     unsigned char hash[32];
-    unsigned char sigbin[74];
-    unsigned char gsig[64];
+    unsigned char cdhash[32];
 };
 
 struct man_info {
@@ -140,59 +143,30 @@ static int write_status(const struct upd_host *host, const char *state, const ch
     return host->write_file(host->ctx, path, buf, n);
 }
 
-static int b64val(int c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
-}
-
-static int b64dec(const unsigned char *s, unsigned len, unsigned char *out, unsigned cap,
-                  unsigned *outn) {
-    unsigned n = 0;
-    unsigned i;
-    if (len == 0 || (len & 3u) != 0) return -1;
-    for (i = 0; i < len; i += 4) {
-        int a, b, c, d, pad = 0;
-        a = b64val(s[i]);
-        b = b64val(s[i + 1]);
-        if (a < 0 || b < 0) return -1;
-        if (s[i + 2] == '=') {
-            c = 0;
-            pad = 2;
-            if (s[i + 3] != '=') return -1;
-        } else {
-            c = b64val(s[i + 2]);
-            if (c < 0) return -1;
-            if (s[i + 3] == '=') pad = 1;
-        }
-        if (pad == 2) d = 0;
-        else if (pad == 1) d = 0;
-        else {
-            d = b64val(s[i + 3]);
-            if (d < 0) return -1;
-        }
-        if (pad && i + 4 != len) return -1;
-        if (n >= cap) return -1;
-        out[n++] = (unsigned char)((a << 2) | (b >> 4));
-        if (pad == 2) break;
-        if (n >= cap) return -1;
-        out[n++] = (unsigned char)(((b & 15) << 4) | (c >> 2));
-        if (pad == 1) break;
-        if (n >= cap) return -1;
-        out[n++] = (unsigned char)(((c & 3) << 6) | d);
+/* TweetNaCl accepts S, S+L, and S+2L. Only S below the group order is a
+   signature this client will keep. */
+static int scalar_ge_order(const unsigned char s[32]) {
+    static const unsigned char order[32] = {
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,
+        0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10
+    };
+    unsigned i = 32;
+    while (i > 0) {
+        i--;
+        if (s[i] > order[i]) return 1;
+        if (s[i] < order[i]) return 0;
     }
-    *outn = n;
-    return 0;
+    return 1;
 }
 
 static int ed_ok(struct scratch *sc, const unsigned char sig[64], const unsigned char *msg,
                  unsigned n, const unsigned char pk[32]) {
     unsigned long long mlen = 0;
     unsigned i;
-    if (n > NEWS_CAP) return -1;
+    if (n > SIGNED_MAX) return -1;
+    if (scalar_ge_order(sig + 32)) return -1;
     for (i = 0; i < 64; i++) sc->sm[i] = sig[i];
     for (i = 0; i < n; i++) sc->sm[64 + i] = msg[i];
     if (crypto_sign_ed25519_tweet_open(sc->opened, &mlen, sc->sm,
@@ -202,15 +176,24 @@ static int ed_ok(struct scratch *sc, const unsigned char sig[64], const unsigned
     return 0;
 }
 
-static const unsigned char *line_end(const unsigned char *p, const unsigned char *end) {
-    while (p < end && *p != '\n' && *p != '\r') p++;
-    return p;
-}
-
-static const unsigned char *skip_eol(const unsigned char *p, const unsigned char *end) {
-    if (p < end && *p == '\r') p++;
-    if (p < end && *p == '\n') p++;
-    return p;
+/* 32 bytes become 43 unpadded base64url characters. */
+static void b64url_32(const unsigned char in[32], unsigned char out[43]) {
+    static const char tab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    unsigned i;
+    unsigned o = 0;
+    for (i = 0; i < 30; i += 3) {
+        unsigned v = ((unsigned)in[i] << 16) | ((unsigned)in[i + 1] << 8) | (unsigned)in[i + 2];
+        out[o++] = (unsigned char)tab[(v >> 18) & 63u];
+        out[o++] = (unsigned char)tab[(v >> 12) & 63u];
+        out[o++] = (unsigned char)tab[(v >> 6) & 63u];
+        out[o++] = (unsigned char)tab[v & 63u];
+    }
+    {
+        unsigned v = ((unsigned)in[30] << 16) | ((unsigned)in[31] << 8);
+        out[o++] = (unsigned char)tab[(v >> 18) & 63u];
+        out[o++] = (unsigned char)tab[(v >> 12) & 63u];
+        out[o++] = (unsigned char)tab[(v >> 6) & 63u];
+    }
 }
 
 static int has_prefix(const unsigned char *p, unsigned n, const char *lit) {
@@ -221,66 +204,76 @@ static int has_prefix(const unsigned char *p, unsigned n, const char *lit) {
     return 1;
 }
 
-/* Minisign. "ED" is an ordinary Ed25519 signature over the BLAKE2b-512
-   of the file. "Ed" is the legacy signature over the raw file. The global
-   signature covers the 64-byte file signature plus the trusted comment
-   with the prefix and the newline removed. */
+/* FIDO assertion, fixed 153-byte layout:
+   "IFA1" || credential id (48) || authenticatorData (37) || signature (64).
+   The key signed authenticatorData || SHA-256(clientDataJSON).
+   clientDataJSON is not in the file. It is rebuilt from SHA-256 of msg,
+   so a different JSON cannot be substituted.
+   The sign counter is not required to increase. One assertion is published
+   and every client checks that same file.
+   UP and UV must be set. Attested-credential and extension bits must be
+   clear, because either one would make authenticatorData longer than 37. */
 static int verify_sig(struct scratch *sc, const unsigned char *msg, unsigned msg_n,
                       const unsigned char *file, unsigned file_n) {
-    const char *untrusted = "untrusted comment: ";
-    const char *trusted = "trusted comment: ";
-    const unsigned char *end = file + file_n;
-    const unsigned char *p = file;
-    const unsigned char *ls;
-    const unsigned char *le;
-    const unsigned char *comment;
-    unsigned comment_n;
-    unsigned sig_n = 0;
-    unsigned gsig_n = 0;
+    static const char rp[] = "update.insfix.dev";
+    static const char cd_pre[] = "{\"type\":\"webauthn.get\",\"challenge\":\"";
+    static const char cd_suf[] = "\",\"origin\":\"https://update.insfix.dev\"}";
+    const unsigned char *id;
+    const unsigned char *auth;
+    const unsigned char *esig;
+    unsigned char chal[43];
+    unsigned char signed_msg[SIGNED_MAX];
     unsigned i;
-    unsigned tr_len;
+    unsigned n;
+    unsigned diff;
+    int found = -1;
+    unsigned char flags;
 
-    ls = p;
-    le = line_end(ls, end);
-    if (!has_prefix(ls, (unsigned)(le - ls), untrusted)) return -1;
-    p = skip_eol(le, end);
-
-    ls = p;
-    le = line_end(ls, end);
-    if (b64dec(ls, (unsigned)(le - ls), sc->sigbin, sizeof sc->sigbin, &sig_n) != 0) return -1;
-    if (sig_n != 74) return -1;
-    p = skip_eol(le, end);
-
-    ls = p;
-    le = line_end(ls, end);
-    tr_len = lit_len(trusted);
-    if (!has_prefix(ls, (unsigned)(le - ls), trusted)) return -1;
-    comment = ls + tr_len;
-    comment_n = (unsigned)(le - comment);
-    if (comment_n > COMMENT_CAP) return -1;
-    p = skip_eol(le, end);
-
-    ls = p;
-    le = line_end(ls, end);
-    if (b64dec(ls, (unsigned)(le - ls), sc->gsig, sizeof sc->gsig, &gsig_n) != 0) return -1;
-    if (gsig_n != 64) return -1;
-    p = skip_eol(le, end);
-    if (p != end) return -1;
-
-    for (i = 0; i < 8; i++) {
-        if (sc->sigbin[2 + i] != UPD_KEYNUM[i]) return -1;
+    if (file_n != ASSERT_LEN) return -1;
+    if (file[0] != 'I' || file[1] != 'F' || file[2] != 'A' || file[3] != '1') return -1;
+    id = file + 4;
+    auth = id + CRED_LEN;
+    esig = auth + AUTH_LEN;
+    for (i = 0; i < UPD_KEY_COUNT; i++) {
+        diff = 0;
+        for (n = 0; n < CRED_LEN; n++)
+            diff |= (unsigned)id[n] ^ (unsigned)UPD_IDS[i * CRED_LEN + n];
+        if (diff == 0) found = (int)i;
     }
-    if (sc->sigbin[0] == 'E' && sc->sigbin[1] == 'D') {
-        blake2b_512(sc->pre, msg, msg_n);
-        if (ed_ok(sc, sc->sigbin + 10, sc->pre, 64, UPD_PK) != 0) return -1;
-    } else if (sc->sigbin[0] == 'E' && sc->sigbin[1] == 'd') {
-        if (ed_ok(sc, sc->sigbin + 10, msg, msg_n, UPD_PK) != 0) return -1;
-    } else {
-        return -1;
+    if (found < 0) return -1;
+
+    flags = auth[32];
+    /* UP 0x01 and UV 0x04 are required. BE 0x08 and BS 0x10 may be set.
+       0xe2 is RFU, the attested-credential bit, and the extension bit. */
+    if ((flags & 0x05u) != 0x05u) return -1;
+    if ((flags & 0xe2u) != 0) return -1;
+
+    sha256(sc->hash, (const unsigned char *)rp, sizeof rp - 1);
+    diff = 0;
+    for (i = 0; i < 32; i++) diff |= (unsigned)sc->hash[i] ^ (unsigned)auth[i];
+    if (diff != 0) return -1;
+
+    sha256(sc->hash, msg, msg_n);
+    b64url_32(sc->hash, chal);
+    n = 0;
+    for (i = 0; cd_pre[i]; i++) {
+        if (n >= CD_LEN) return -1;
+        sc->cd[n++] = (unsigned char)cd_pre[i];
     }
-    for (i = 0; i < 64; i++) sc->gmsg[i] = sc->sigbin[10 + i];
-    for (i = 0; i < comment_n; i++) sc->gmsg[64 + i] = comment[i];
-    return ed_ok(sc, sc->gsig, sc->gmsg, 64 + comment_n, UPD_PK);
+    for (i = 0; i < 43; i++) {
+        if (n >= CD_LEN) return -1;
+        sc->cd[n++] = chal[i];
+    }
+    for (i = 0; cd_suf[i]; i++) {
+        if (n >= CD_LEN) return -1;
+        sc->cd[n++] = (unsigned char)cd_suf[i];
+    }
+    if (n != CD_LEN) return -1;
+    sha256(sc->cdhash, sc->cd, CD_LEN);
+
+    for (i = 0; i < AUTH_LEN; i++) signed_msg[i] = auth[i];
+    for (i = 0; i < 32; i++) signed_msg[AUTH_LEN + i] = sc->cdhash[i];
+    return ed_ok(sc, esig, signed_msg, SIGNED_MAX, UPD_PKS + found * 32);
 }
 
 static int parse_u32(const char **pp, const char *end, unsigned *out) {
@@ -634,20 +627,10 @@ static int try_source(const struct upd_host *host, struct scratch *sc, struct ma
     return 0;
 }
 
-/* Existence is the switch. The bytes inside the file are only a dev
-   server hint for discover, and a missing or non-http hint still allows
-   the GitHub release. */
-static int updates_open(const struct upd_host *host) {
-    unsigned short path[PATH_CAP];
-    if (path_join(path, host->game, "\\insfix.dev") != 0) return 0;
-    return host->exists(host->ctx, path) == 1;
-}
-
+/* A missing beacon, or a reply that is not http://host:port, falls
+   through to the GitHub release. */
 static int dev_base(const struct upd_host *host, char *dst, unsigned cap) {
-    unsigned short path[PATH_CAP];
     if (!host->discover) return -1;
-    if (path_join(path, host->game, "\\insfix.dev") != 0) return -1;
-    if (host->exists(host->ctx, path) != 1) return -1;
     if (host->discover(host->ctx, dst, cap) != 0) return -1;
     if (!http_base_ok(dst)) return -1;
     return 0;
@@ -753,11 +736,11 @@ static int load_manifest(const struct upd_host *host, struct scratch *sc, struct
     if (news_sig_cap) news_sig[0] = 0;
     if (dev_base(host, base, sizeof base) == 0 &&
         join_url(man_url, sizeof man_url, base, "/manifest.json") == 0 &&
-        join_url(sig_url, sizeof sig_url, base, "/manifest.json.minisig") == 0) {
+        join_url(sig_url, sizeof sig_url, base, "/manifest.json.insig") == 0) {
         r = try_source(host, sc, man, man_url, sig_url);
         if (r == 0) {
             if (join_url(news_url, news_cap, base, "/news.json") != 0) news_url[0] = 0;
-            if (join_url(news_sig, news_sig_cap, base, "/news.json.minisig") != 0)
+            if (join_url(news_sig, news_sig_cap, base, "/news.json.insig") != 0)
                 news_sig[0] = 0;
             return 0;
         }
@@ -774,6 +757,7 @@ static int load_manifest(const struct upd_host *host, struct scratch *sc, struct
 }
 
 typedef char spam_state_size[(sizeof(struct spam_state) == 2064) ? 1 : -1];
+typedef char upd_key_size[(UPD_KEY_COUNT == 2 && sizeof UPD_PKS == 64 && sizeof UPD_IDS == 96) ? 1 : -1];
 
 static int parse_ipv4(const unsigned char *s, unsigned n, unsigned *out) {
     unsigned i = 0;
@@ -1088,10 +1072,6 @@ int upd_run(const struct upd_host *host, int full) {
             write_status(host, "ready", 0);
             return swapped;
         }
-        if (!updates_open(host)) {
-            write_status(host, "same", 0);
-            return 0;
-        }
         sc = (struct scratch *)host->alloc(host->ctx, sizeof *sc);
         if (!sc) {
             write_status(host, "fail", 0);
@@ -1112,9 +1092,8 @@ int upd_run(const struct upd_host *host, int full) {
             write_status(host, "same", 0);
             return 0;
         }
-        /* No button. Install the newer build on this boot. */
-    } else if (!updates_open(host)) {
-        write_status(host, "same", 0);
+        /* Leave the newer build on the Update button. The click installs it. */
+        write_status(host, "idle", man.label);
         return 0;
     }
 

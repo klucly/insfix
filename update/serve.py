@@ -3,8 +3,9 @@
 
     python3 update/serve.py       LAN dev server, 0.0.0.0:8767, UDP 8766
 
-The dev server answers only when the game directory contains insfix.dev.
-TEMPORARY TEST KEY. Replace the key before any real release.
+The client asks this server on every boot. No gate file is required.
+The manifest signature is manifest.json.insig. A missing signature is
+not an install.
 """
 
 import socket

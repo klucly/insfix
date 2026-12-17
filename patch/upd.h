@@ -15,8 +15,8 @@ struct upd_host {
     int (*delete_file)(void *ctx, const unsigned short *path);
     /* 1 when the path exists. */
     int (*exists)(void *ctx, const unsigned short *path);
-    /* Optional. When insfix.dev exists, write a dev server base URL
-       (http://host:port, no path). 0 on success. NULL skips the search. */
+    /* Optional. Write a dev server base URL (http://host:port, no path).
+       0 on success. NULL skips the search. */
     int (*discover)(void *ctx, char *url, unsigned cap);
     void *ctx;
     /* Game directory, no trailing slash: the parent of bin\. */

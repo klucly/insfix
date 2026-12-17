@@ -1,7 +1,8 @@
-"""Temporary test key and the signed manifest format.
+"""Manifest bytes and the FIDO assertion the client verifies.
 
-TEMPORARY TEST KEY. Replace update/keys before any real release.
-The secret key is unencrypted on purpose, and only for this test.
+The client trusts the two enrolled FIDO credentials, not patch.key.
+patch.key is the old unencrypted minisign seed. sign_bytes still
+builds that old file. The client rejects it.
 The client asks the dev server, then the GitHub release.
 Plain HTTP is only for the dev server.
 """
@@ -20,15 +21,24 @@ UPDATE = Path(__file__).resolve().parent
 KEYS = UPDATE / "keys"
 VERSION_FILE = UPDATE / "VERSION"
 
-# TEMPORARY. Change this, then rebuild, before any real release.
-# Development defaults to the local machine.
+# This machine on the LAN. DHCP can change it. The beacon and the
+# manifest URL both use this string, so a new address needs a new manifest.
 DEV_BASE = "http://127.0.0.1:8767"
 DEV_UDP = 8766
 GITHUB_RELEASE_BASE = "https://github.com/klucly/insfix/releases/latest/download"
 GITHUB_MANIFEST = GITHUB_RELEASE_BASE + "/manifest.json"
-GITHUB_SIG = GITHUB_RELEASE_BASE + "/manifest.json.minisig"
+GITHUB_SIG = GITHUB_RELEASE_BASE + "/manifest.json.insig"
 GITHUB_NEWS = GITHUB_RELEASE_BASE + "/news.json"
-GITHUB_NEWS_SIG = GITHUB_RELEASE_BASE + "/news.json.minisig"
+GITHUB_NEWS_SIG = GITHUB_RELEASE_BASE + "/news.json.insig"
+# Relying party hashed into authenticator data. No trailing newline.
+RP_ID = "update.insfix.dev"
+# Fixed origin inside the clientDataJSON. The key never sees this string.
+# It signs SHA-256 of the JSON. The client rebuilds these exact bytes.
+CD_PRE = '{"type":"webauthn.get","challenge":"'
+CD_SUF = '","origin":"https://update.insfix.dev"}'
+CRED_LEN = 48
+AUTH_LEN = 37
+ASSERT_MAGIC = b"IFA1"
 GITHUB_REPO = "klucly/insfix"
 NEWS_FILE = UPDATE / "news.json"
 NEWS_CAP = 32768
@@ -137,6 +147,74 @@ def canonical_manifest(version, label, size, sha_hex, url):
         % (version, label, size, sha_hex, url)
     )
     return text.encode("ascii")
+
+
+def load_fido_keys():
+    """Public halves of the two enrolled credentials. No private key is read."""
+    found = []
+    for name, raw_name in (("fido-a", "key-a.raw"), ("fido-b", "key-b.raw")):
+        folder = KEYS / name
+        pk = (folder / raw_name).read_bytes()
+        cred_b64 = "".join((folder / "cred-id.b64").read_text().split())
+        pad = (-len(cred_b64)) % 4
+        cred = base64.b64decode(cred_b64 + ("=" * pad))
+        rp = (folder / "rp-id").read_text().strip()
+        if len(pk) != 32 or len(cred) != CRED_LEN:
+            raise SystemExit(f"{name} is not a 32-byte key and a {CRED_LEN}-byte credential id")
+        if rp != RP_ID:
+            raise SystemExit(f"{name} relying party is {rp}, expected {RP_ID}")
+        found.append((pk, cred))
+    if found[0][0] == found[1][0] or found[0][1] == found[1][1]:
+        raise SystemExit("the two update credentials are not distinct")
+    return found
+
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def client_data_json(message):
+    """Exact JSON the client rebuilds. challenge is unpadded base64url(SHA-256(message))."""
+    challenge = b64url(hashlib.sha256(message).digest())
+    if len(challenge) != 43:
+        raise SystemExit("SHA-256 challenge did not encode to 43 base64url characters")
+    return (CD_PRE + challenge + CD_SUF).encode("ascii")
+
+
+def make_authdata(counter=1, flags=0x05, rp_hash=None):
+    """37-byte authenticatorData: rpIdHash || flags || big-endian counter."""
+    if rp_hash is None:
+        rp_hash = hashlib.sha256(RP_ID.encode("ascii")).digest()
+    if len(rp_hash) != 32:
+        raise SystemExit("rpId hash must be 32 bytes")
+    if not isinstance(flags, int) or flags < 0 or flags > 255:
+        raise SystemExit("authenticator flags do not fit in one byte")
+    if not isinstance(counter, int) or counter < 0 or counter > 0xFFFFFFFF:
+        raise SystemExit("sign counter does not fit in four bytes")
+    return rp_hash + bytes([flags]) + counter.to_bytes(4, "big")
+
+
+def pack_assertion(cred_id, authdata, sig):
+    """IFA1 file. The client requires this length and nothing after it."""
+    if len(cred_id) != CRED_LEN or len(authdata) != AUTH_LEN or len(sig) != 64:
+        raise SystemExit("assertion field has the wrong length")
+    return ASSERT_MAGIC + cred_id + authdata + sig
+
+
+def sign_assertion_software(message, seed, cred_id, counter=1, flags=0x05, rp_hash=None):
+    """Software stand-in for one FIDO assertion.
+
+    The Security Key signs the same bytes: authenticatorData || SHA-256(clientDataJSON).
+    A test uses this. A release has to be signed on the stick.
+    """
+    if len(seed) != 32 or len(cred_id) != CRED_LEN:
+        raise SystemExit("software assertion signer has the wrong key length")
+    auth = make_authdata(counter=counter, flags=flags, rp_hash=rp_hash)
+    payload = auth + hashlib.sha256(client_data_json(message)).digest()
+    sig = Ed25519PrivateKey.from_private_bytes(seed).sign(payload)
+    if len(sig) != 64:
+        raise SystemExit("ed25519 signature is not 64 bytes")
+    return pack_assertion(cred_id, auth, sig)
 
 
 def sign_bytes(message, legacy, trusted):

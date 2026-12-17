@@ -3,6 +3,9 @@
 
     python3 update/publish.py dev        dev server
     python3 update/publish.py github     files for a GitHub release
+    python3 update/publish.py dev --unsigned
+        Write the zip and manifest.json and do not sign. The client
+        installs only after manifest.json.insig is written separately.
 
 update/pipeline.py builds the client and then calls this. The zip ships
 insurgency/html/news_home.html unchanged. The menu resources are not
@@ -83,9 +86,10 @@ def target_dest(target):
     raise SystemExit("usage: python3 update/publish.py dev|github")
 
 
-def publish_target(target):
+def publish_target(target, sign=True):
     version, label = common.read_version()
-    common.load_key()
+    if sign:
+        common.load_key()
     dll = common.ROOT / "insurgency" / "bin" / "client.dll"
     html = common.ROOT / "insurgency" / "html" / "news_home.html"
     if not dll.exists() or not html.exists():
@@ -105,9 +109,13 @@ def publish_target(target):
     _check_stored(blob)
     digest = hashlib.sha256(blob).hexdigest()
     manifest = common.canonical_manifest(version, label, len(blob), digest, zip_url)
-    sig = common.sign_bytes(manifest, legacy=True, trusted=f"version:{version}")
     (out_dir / "manifest.json").write_bytes(manifest)
-    (out_dir / "manifest.json.minisig").write_bytes(sig)
+    sig_path = out_dir / "manifest.json.minisig"
+    if sign:
+        sig = common.sign_bytes(manifest, legacy=True, trusted=f"version:{version}")
+        sig_path.write_bytes(sig)
+    elif sig_path.exists():
+        sig_path.unlink()
     print(f"published version {version} ({label}) to {target}")
     print(f"zip {zip_path} {len(blob)} bytes")
     print(base + "/manifest.json")
@@ -121,9 +129,14 @@ def publish_target(target):
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python3 update/publish.py dev|github")
-    publish_target(sys.argv[1])
+    args = sys.argv[1:]
+    sign = True
+    if "--unsigned" in args:
+        sign = False
+        args.remove("--unsigned")
+    if len(args) != 1:
+        raise SystemExit("usage: python3 update/publish.py dev|github [--unsigned]")
+    publish_target(args[0], sign=sign)
 
 
 if __name__ == "__main__":

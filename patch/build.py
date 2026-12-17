@@ -487,7 +487,7 @@ def assemble():
         "-o", str(ed), str(tweet),
     ])
     objs = []
-    for name in ("sha256.c", "blake2b.c", "upd_mem.c", "upd.c", "upd_win.c"):
+    for name in ("sha256.c", "upd_mem.c", "upd.c", "upd_win.c"):
         obj = WORK / name.replace(".c", ".o")
         run(CC + ["-c", "-o", str(obj), str(PATCH / name)])
         objs.append(str(obj))
