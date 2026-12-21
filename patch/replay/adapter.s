@@ -23,6 +23,17 @@ replay_match:
     mov edx, [esp + 8]
     jmp match_show
 
+.globl replay_covers, req_pl
+replay_covers:
+    push ebx
+    call base
+    mov ebx, eax
+    mov ecx, [esp + 8]
+    mov edx, [esp + 12]
+    call req_covers
+    pop ebx
+    ret
+
 .globl replay_show
 replay_show:
     push edi

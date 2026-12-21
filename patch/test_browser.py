@@ -59,11 +59,12 @@ def compile_replay(work):
     (work / "upd.c").write_bytes((build.PATCH / "upd.c").read_bytes())
     subprocess.run(["gcc", "-m32", "-O2", "-mstackrealign", "-ffunction-sections",
                     "-I", build.PATCH, "-c", "upd.c"], cwd=work, check=True)
+    subprocess.run(build.CC + ["-c", build.PATCH / "browser.c"], cwd=work, check=True)
     subprocess.run(["as", "--32", "-I", build.PATCH, "-o", "adapter.o", FIXTURES / "adapter.s"],
                    cwd=work, check=True)
     subprocess.run(["gcc", "-m32", "-O2", "-Wall", "-Wextra", "-Werror", "-no-pie",
                     FIXTURES / "scenarios.c", FIXTURES / "cache.c", FIXTURES / "refresh.c",
-                    FIXTURES / "arrival.c", "adapter.o", "upd.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
+                    FIXTURES / "arrival.c", "adapter.o", "browser.o", "upd.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
     return work / "replay"
 
 

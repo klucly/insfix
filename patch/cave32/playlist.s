@@ -39,69 +39,12 @@ ms_cp:
 ms_z:
     mov byte ptr [edx], 0
 ms_do:
-    lea edx, [ebp - 72]
-    push edx
-    lea_va eax, s_all
-    push eax
-    call STRICMP
-    add esp, 8
-    test eax, eax
-    jz ms_coop
-    lea edx, [ebp - 72]
-    push edx
-    lea_va eax, s_pvp
-    push eax
-    call STRICMP
-    add esp, 8
-    test eax, eax
-    jnz ms_exact
-    # All of pvp. Sustained, tactical, competitive, and custom PvP. Custom
-    # coop stays off this tab. Every other tab stays an exact match.
-    lea_va eax, s_sus
-    call ms_is
-    jz ms_show
-    lea_va eax, s_tac
-    call ms_is
-    jz ms_show
-    lea_va eax, s_comp
-    call ms_is
-    jz ms_show
-    lea_va eax, s_custom
-    call ms_is
-    jnz ms_hide
-    mov ecx, [ebp - 76]
-    test ecx, ecx
-    jz ms_show
-    cmp byte ptr [ecx], 0
-    jz ms_show
-    call mode_is_coop
-    test eax, eax
-    jnz ms_hide
-    jmp ms_show
-ms_coop:
-    # This tab is the union of the four default coop playlists. Every other
-    # tab stays an exact match, so nwi/coop does not include nwi/coop_hardcore.
-    lea_va eax, s_conq
-    call ms_is
-    jz ms_show
-    lea_va eax, s_coop
-    call ms_is
-    jz ms_show
-    lea_va eax, s_hard
-    call ms_is
-    jz ms_show
-    lea_va eax, s_elite
-    call ms_is
-    jz ms_show
-    jmp ms_hide
-ms_exact:
-    lea eax, [ebp - 72]
+    push dword ptr [ebp - 76]
     push edi
+    lea eax, [ebp - 72]
     push eax
-    call STRICMP
-    add esp, 8
-    test eax, eax
-    jnz ms_hide
+    call browser_matches
+    jmp ms_out
 ms_show:
     mov eax, 1
     jmp ms_out
@@ -115,52 +58,10 @@ ms_out:
     pop ebx
     ret
 
-# eax = playlist literal. edi = server playlist. ZF set when they are equal.
-# Preserves ebx, esi, edi, ebp.
-ms_is:
-    push edi
-    push eax
-    call STRICMP
-    add esp, 8
-    test eax, eax
-    ret
-
-# ecx = gamemode. eax = 1 when it is one of the coop modes. Empty is not.
-# Preserves ebx, esi, edi, ebp.
-mode_is_coop:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    mov edi, ecx
-    cmp byte ptr [edi], 0
-    jz mic_no
-    lea_va eax, s_checkpoint
-    call ms_is
-    jz mic_yes
-    lea_va eax, s_hunt
-    call ms_is
-    jz mic_yes
-    lea_va eax, s_survival
-    call ms_is
-    jz mic_yes
-    lea_va eax, s_outpost
-    call ms_is
-    jz mic_yes
-    lea_va eax, s_gconq
-    call ms_is
-    jnz mic_no
-mic_yes:
-    mov eax, 1
-    jmp mic_out
-mic_no:
-    xor eax, eax
-mic_out:
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
-    ret
+# cdecl comparator for browser.c. Forward both arguments unchanged.
+.globl browser_compare
+browser_compare:
+    jmp STRICMP
 
 # edx = 1 to show, 0 to hide. edi = row.
 # SHOWHIDE passes that straight to SetVisible, where 1 is visible.

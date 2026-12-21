@@ -12,3 +12,5 @@ The x86 files assemble together. Keep the physical layout in data.s stable. A sa
 | Home | home_requests.s and favorites.s | Maintain the independent menu table and favorite data. Home inclusion differs from Play filtering. |
 
 The master guard in_list stays at vars + 11. Only prepare, response, completion and the first post-reply hide pass change it. Run [browser replay](../replay/README.md) after changes to any of these boundaries.
+
+Playlist visibility and eviction share [browser_matches](../browser.c). The adapter normalizes the page and handles absent tags. Completion uses the saved request name.

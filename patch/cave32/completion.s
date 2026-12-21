@@ -102,86 +102,17 @@ hc_ret:
 # not another mode's server, so a miss still drops it. ebx = vars.
 # Preserves ebx, esi, edi, ebp.
 req_covers:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    mov ebp, esp
-    sub esp, 8
-    mov edi, ecx
-    mov [ebp - 4], edx
-    cmp byte ptr [edi], 0
-    jz rq_yes
-    lea esi, [ebx + req_pl - vars]
-    push esi
-    lea_va eax, s_all
-    push eax
-    call STRICMP
-    add esp, 8
-    test eax, eax
-    jz rq_coop
-    lea esi, [ebx + req_pl - vars]
-    push esi
-    lea_va eax, s_pvp
-    push eax
-    call STRICMP
-    add esp, 8
-    test eax, eax
-    jnz rq_exact
-    lea_va eax, s_sus
-    call ms_is
-    jz rq_yes
-    lea_va eax, s_tac
-    call ms_is
-    jz rq_yes
-    lea_va eax, s_comp
-    call ms_is
-    jz rq_yes
-    lea_va eax, s_custom
-    call ms_is
-    jnz rq_no
-    mov ecx, [ebp - 4]
-    test ecx, ecx
-    jz rq_yes
     cmp byte ptr [ecx], 0
-    jz rq_yes
-    call mode_is_coop
-    test eax, eax
-    jnz rq_no
-    jmp rq_yes
-rq_coop:
-    lea_va eax, s_conq
-    call ms_is
-    jz rq_yes
-    lea_va eax, s_coop
-    call ms_is
-    jz rq_yes
-    lea_va eax, s_hard
-    call ms_is
-    jz rq_yes
-    lea_va eax, s_elite
-    call ms_is
-    jz rq_yes
-    jmp rq_no
-rq_exact:
-    lea esi, [ebx + req_pl - vars]
-    push edi
-    push esi
-    call STRICMP
-    add esp, 8
-    test eax, eax
-    jnz rq_no
+    je rq_yes
+    push edx
+    push ecx
+    lea eax, [ebx + req_pl - vars]
+    push eax
+    call browser_matches
+    add esp, 12
+    ret
 rq_yes:
     mov eax, 1
-    jmp rq_out
-rq_no:
-    xor eax, eax
-rq_out:
-    mov esp, ebp
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
     ret
 
 # ebx = vars. A finished reply keeps every server that answered. A server

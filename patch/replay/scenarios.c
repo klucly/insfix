@@ -43,7 +43,32 @@ static void snapshot(const char *event) {
     puts("");
 }
 
+extern char req_pl[64];
+extern int replay_covers(const char *, const char *);
+
+static void coverage(void) {
+    const char *pages[] = {"nwi/all_pvp", "nwi/all_default_coop", "NWI/COOP", "custom"};
+    const char *servers[] = {"", "nwi/coop", "nwi/coop_elite", "nwi/comp", "CUSTOM", "custom2"};
+    const char *modes[] = {NULL, "", "HUNT", "push"};
+    for (unsigned i = 0; i < sizeof(pages)/sizeof(*pages); ++i) {
+        strcpy(req_pl, pages[i]);
+        select_page(pages[i]);
+        strcat(page.playlist, "#local");
+        for (unsigned j = 0; j < sizeof(servers)/sizeof(*servers); ++j)
+            for (unsigned k = 0; k < sizeof(modes)/sizeof(*modes); ++k) {
+                int visible = replay_match(servers[j], modes[k]);
+                int covered = replay_covers(servers[j], modes[k]);
+                assert(j ? covered == visible : covered && !visible);
+            }
+    }
+    select_page("nwi/coop");
+    assert(replay_covers("custom", "push") && !replay_match("custom", "push"));
+    req_pl[0] = 0;
+    select_page(NULL);
+}
+
 static void playlists(void) {
+    coverage();
     snapshot("detached");
     select_page("");
     snapshot("unfiltered");
