@@ -1,4 +1,4 @@
-# eax = 0 writes the running version. eax = 1 checks for an update.
+# eax = worker mode. Only the news consumer sees the active snapshot.
 # Preserves ebx, esi, edi, and ebp. build.py generates the import stores
 # from upd_imports.inc using the same offsets as struct upd_imp.
 upd_call:
@@ -16,6 +16,12 @@ upd_call:
     mov [esp + 4], ebx
     lea_va eax, spam_state
     mov [esp + 8], eax
+    lea_va eax, news_pending
+    cmp ebx, 5
+    jne 2f
+    lea_va eax, news_active
+2:
+    mov [esp + 12], eax
     call upd_go
     add esp, 56
     pop ebp
@@ -24,62 +30,28 @@ upd_call:
     pop ebx
     ret
 
-# stdcall thread proc. One pointer argument, ret 4. Boot must not run on
-# the menu thread: WinHTTP waits out its timeouts there, and the frame
-# that draws the menu character never finishes.
-boot_worker:
+# stdcall thread procs. Publish completion only after the adapter returns.
+# Updates and repair share status and install paths. Only one spam writer
+# can publish at a time, including the settings toggle.
+.macro service_worker name, mode, busy
+\name:
     push ebx
-    push esi
-    push edi
-    push ebp
-    xor eax, eax
+    mov eax, \mode
     call upd_call
     call base
     mov ebx, eax
-    mov byte ptr [ebx + upd_busy - vars], 0
-    pop ebp
-    pop edi
-    pop esi
+    mov byte ptr [ebx + \busy - vars], 0
     pop ebx
     xor eax, eax
     ret 4
+.endm
 
-# stdcall thread proc. One pointer argument, ret 4. upd_call does the
-# check on this thread so the menu thread can paint "Updating".
-upd_worker:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    mov eax, 1
-    call upd_call
-    call base
-    mov ebx, eax
-    mov byte ptr [ebx + upd_busy - vars], 0
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
-    xor eax, eax
-    ret 4
-
-# stdcall thread proc. Refreshes the spam list off the menu thread.
-spam_worker:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    mov eax, 2
-    call upd_call
-    call base
-    mov ebx, eax
-    mov byte ptr [ebx + spam_busy - vars], 0
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
-    xor eax, eax
-    ret 4
+service_worker boot_worker,       0, upd_busy
+service_worker upd_worker,        1, upd_busy
+service_worker spam_worker,       2, spam_busy
+service_worker spam_boot_worker,  3, spam_busy
+service_worker repair_worker,     4, upd_busy
+service_worker news_worker,       5, news_busy
 
 # eax = stdcall thread proc. eax = 1 when CreateThread accepted it.
 # Preserves ebx.

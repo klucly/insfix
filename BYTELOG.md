@@ -4,11 +4,11 @@
 Caption command copies are bounded in this same cave.
 
 - Original sha256 `10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80`
-- Patched sha256 `200dcb1052f8f03460b70c6bfa623999ca50cb6abc55b331ceb5d79f0f3bc0fa`
-- Original size `7747528` patched size `8024064`
-- Code section `.sbc` VA `0x108a3000` file `0x760e00` bytes `54860`
-- Data section `.sbd` VA `0x108b3000` file `0x76e600` bytes `231876`
-- SizeOfImage `0x8ec000` checksum `0x7b0f24`
+- Patched sha256 `2650a20bffe6f8a18ab0a8a206eb07fa60081deb5a6123ad2fec1dfc12787e4d`
+- Original size `7747528` patched size `8025600`
+- Code section `.sbc` VA `0x108a3000` file `0x760e00` bytes `55500`
+- Data section `.sbd` VA `0x108b3000` file `0x76e800` bytes `232772`
+- SizeOfImage `0x8ec000` checksum `0x7ade90`
 - Authenticode directory cleared. The original signature cannot cover a patched image.
 
 Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with `90`.
@@ -115,54 +115,54 @@ Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with
 - `0x10240350` ping reply updates the saved row -> hook_ping 0x108a4314
   - original `558bec5156`
   - patched `e9bf3f6600`
-- `0x101416f0` bound caption splitter -> cc_split 0x108a942b
+- `0x101416f0` bound caption splitter -> cc_split 0x108a9575
   - original `558bec538b5d08`
-  - patched `e9367d76009090`
-- `0x1013e258` bound len cmd -> cc_store_hi 0x108a9408
+  - patched `e9807e76009090`
+- `0x1013e258` bound len cmd -> cc_store_hi 0x108a9552
   - original `66890e83c602`
-  - patched `e8abb1760090`
-- `0x1013e28c` bound len args -> cc_store_lo 0x108a9418
+  - patched `e8f5b2760090`
+- `0x1013e28c` bound len args -> cc_store_lo 0x108a9562
   - original `66890a83c202`
-  - patched `e887b1760090`
-- `0x1013e408` bound norepeat cmd -> cc_store_hi 0x108a9408
+  - patched `e8d1b2760090`
+- `0x1013e408` bound norepeat cmd -> cc_store_hi 0x108a9552
   - original `66890e83c602`
-  - patched `e8fbaf760090`
-- `0x1013e43c` bound norepeat args -> cc_store_lo 0x108a9418
+  - patched `e845b1760090`
+- `0x1013e43c` bound norepeat args -> cc_store_lo 0x108a9562
   - original `66890a83c202`
-  - patched `e8d7af760090`
-- `0x10141871` bound name cmd -> cc_store_hi 0x108a9408
+  - patched `e821b1760090`
+- `0x10141871` bound name cmd -> cc_store_hi 0x108a9552
   - original `66890e83c602`
-  - patched `e8927b760090`
-- `0x10226c21` menu stats read steam -> hook_menu 0x108a8857
+  - patched `e8dc7c760090`
+- `0x10226c21` menu stats read steam -> hook_menu 0x108a89ed
   - original `80beb1010000000f84b402000080beb0010000000f85a7020000a1f06164108d55e457528b48048b01ff50088d45e4b9e865731050e8253305008bf8c686b00100000185ff0f8475020000`
-  - patched `e9311c680090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090`
-- `0x10226e9a` menu stats keep the model -> hook_model 0x108a89d0
+  - patched `e9c71d680090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090`
+- `0x10226e9a` menu stats keep the model -> hook_model 0x108a8b66
   - original `8b96a8010000`
-  - patched `e9311b680090`
-- `0x1020a67d` menu version includes the patch -> hook_version 0x108a89f0
+  - patched `e9c71c680090`
+- `0x1020a67d` menu version includes the patch -> hook_version 0x108a8b86
   - original `8b0d58bd7510`
-  - patched `e96ee3690090`
-- `0x10232790` menu favorite link -> hook_url 0x108a7dbe
+  - patched `e904e5690090`
+- `0x10232790` menu favorite link -> hook_url 0x108a7e2b
   - original `558bec81ec0c010000`
-  - patched `e92956670090909090`
-- `0x10201850` pvp playlist max 48 -> hook_maxplayers 0x108a8a3a
+  - patched `e99656670090909090`
+- `0x10201850` pvp playlist max 48 -> hook_maxplayers 0x108a8bd0
   - original `8b899c02000085c975048d4131c36a31681cb45610e816fd1d00c3`
-  - patched `e9e5716a0090909090909090909090909090909090909090909090`
-- `0x101382e0` muted player chat -> hook_chat 0x108a8b37
+  - patched `e97b736a0090909090909090909090909090909090909090909090`
+- `0x101382e0` muted player chat -> hook_chat 0x108a8ccd
   - original `558becb8e0100000`
-  - patched `e952087700909090`
-- `0x10225b80` settings InsFix tab -> hook_opt 0x108a8fd5
+  - patched `e9e8097700909090`
+- `0x10225b80` settings InsFix tab -> hook_opt 0x108a916b
   - original `558bec568bf1`
-  - patched `e95034680090`
-- `0x102157c0` empty settings row does not crash -> hook_cycle 0x108a8de6
+  - patched `e9e635680090`
+- `0x102157c0` empty settings row does not crash -> hook_cycle 0x108a8f7c
   - original `558bec33c0394508`
-  - patched `e921366900909090`
-- `0x10211140` game settings spam choice -> hook_gs_cmd 0x108a8e00
+  - patched `e9b7376900909090`
+- `0x10211140` game settings spam choice -> hook_gs_cmd 0x108a8f96
   - original `558bec83ec10`
-  - patched `e9bb7c690090`
-- `0x10211079` game settings spam highlight -> hook_gs_sync 0x108a8fa8
+  - patched `e9517e690090`
+- `0x10211079` game settings spam highlight -> hook_gs_sync 0x108a913e
   - original `e8329bffff`
-  - patched `e92a7f6900`
+  - patched `e9c0806900`
 - `0x1027bcfe` steam upload ignores sv_cheats
   - original `7415`
   - patched `eb15`

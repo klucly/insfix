@@ -1,17 +1,16 @@
-# Menu thread only. Keep retryable launch checks separate from profile
-# rendering. The paint hook supplies the tick, including while stats load.
+# Menu thread only. Paint supplies a tick even while the profile is waiting.
 menu_services:
-    # One fresh internet list for the menu page. Last session's file has
-    # no live marker, so the page does not draw it. Steam not being up yet
-    # leaves js_once clear and the next paint tries again.
     push eax
     push ecx
     push edx
-    call base
     push ebx
+    call base
     mov ebx, eax
     call vm_install
     call service_update
+    call service_spam
+    call service_news
+    call service_repair
     call service_home
     pop ebx
     pop edx
@@ -19,28 +18,84 @@ menu_services:
     pop eax
     ret
 
-# ebx = vars. One successful launch per session.
-service_update:
-    cmp byte ptr [ebx + upd_boot - vars], 0
-    jne hm_upd_skip
-    cmp byte ptr [ebx + upd_busy - vars], 0
-    jne hm_upd_skip
-    mov byte ptr [ebx + upd_boot - vars], 1
-    mov byte ptr [ebx + upd_busy - vars], 1
-    lea_va eax, boot_worker
+# ebx = vars. Reserve before launch because a worker may finish before
+# CreateThread returns. A rejected launch is retryable on a later tick.
+.macro start_once started, busy, worker
+    cmp byte ptr [ebx + \started - vars], 0
+    jne 2f
+    cmp byte ptr [ebx + \busy - vars], 0
+    jne 2f
+    mov byte ptr [ebx + \started - vars], 1
+    mov byte ptr [ebx + \busy - vars], 1
+    lea_va eax, \worker
     call upd_kick
     test eax, eax
-    jnz hm_upd_skip
-    # CreateThread failed. Try again on a later paint. Do not fetch here.
-    mov byte ptr [ebx + upd_boot - vars], 0
-    mov byte ptr [ebx + upd_busy - vars], 0
-hm_upd_skip:
+    jnz 2f
+    mov byte ptr [ebx + \started - vars], 0
+    mov byte ptr [ebx + \busy - vars], 0
+2:
+    ret
+.endm
+
+service_update:
+    start_once upd_boot, upd_busy, boot_worker
+
+service_spam:
+    start_once spam_started, spam_busy, spam_boot_worker
+
+service_spam_refresh:
+    cmp byte ptr [ebx + spam_busy - vars], 0
+    jne 2f
+    mov byte ptr [ebx + spam_busy - vars], 1
+    lea_va eax, spam_worker
+    call upd_kick
+    test eax, eax
+    jnz 2f
+    mov byte ptr [ebx + spam_busy - vars], 0
+2:
+    ret
+
+# Repair can request a restart only after this session's status exists.
+service_repair:
+    cmp byte ptr [ebx + upd_boot - vars], 0
+    je repair_skip
+    start_once repair_started, upd_busy, repair_worker
+repair_skip:
+    ret
+
+# The menu thread launches both producer and consumer. Copy only between
+# jobs, so a new update can publish while an older news fetch is in flight.
+service_news:
+    cmp byte ptr [ebx + upd_busy - vars], 0
+    jne 2f
+    cmp byte ptr [ebx + news_busy - vars], 0
+    jne 2f
+    cmp byte ptr [ebx + news_pending - vars], 0
+    je 2f
+    push esi
+    push edi
+    lea esi, [ebx + news_pending - vars]
+    lea edi, [ebx + news_active - vars]
+    mov ecx, NEWS_SIZE / 4
+    cld
+    rep movsd
+    pop edi
+    pop esi
+    mov byte ptr [ebx + news_busy - vars], 1
+    lea_va eax, news_worker
+    call upd_kick
+    test eax, eax
+    jz 1f
+    mov byte ptr [ebx + news_pending - vars], 0
+    ret
+1:
+    mov byte ptr [ebx + news_busy - vars], 0
+2:
     ret
 
 service_home:
     cmp byte ptr [ebx + js_once - vars], 0
-    jne hm_js_skip
+    jne 1f
     call menu_begin
-hm_js_skip:
-    # Coming back to this panel after a gap is the menu list opening again.
+1:
     jmp fav_on_menu

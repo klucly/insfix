@@ -56,6 +56,13 @@ void spam_boot(const struct upd_host *host, struct spam_state *st, int boot);
    file says this build is current asks for another restart. */
 void res_boot(const struct upd_host *host);
 
+/* An empty URL means no queued work. Only a verified manifest can
+   replace the pending source. The news worker owns a separate copy. */
+struct news_source {
+    char url[220], sig[220];
+};
+void news_run(const struct upd_host *host, const struct news_source *source);
+
 /* full = 0 finishes a staged client.dll, then compares the signed
    manifest. A newer build stays idle so the click can install it.
    full = 1 writes "busy" first, compares, and downloads when the
@@ -64,7 +71,7 @@ void res_boot(const struct upd_host *host);
    1  new client.dll is in place; restart the game
    2  client.dll.new is staged; the mapped dll could not be renamed
   -1  rejected */
-int upd_run(const struct upd_host *host, int full);
+int upd_run(const struct upd_host *host, int full, struct news_source *pending);
 
 /* Wide module path, character count not including the terminator.
    Writes the insurgency directory. 0 on success. */

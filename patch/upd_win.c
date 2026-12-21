@@ -95,7 +95,8 @@ enum {
     FROM_ADDRESS = 6u
 };
 
-int __attribute__((cdecl)) upd_go(struct upd_imp *imp, int mode, struct spam_state *spam);
+_Static_assert(sizeof(struct news_source) == 440, "news slot size");
+int __attribute__((cdecl)) upd_go(struct upd_imp *imp, int mode, struct spam_state *spam, struct news_source *news);
 
 /* The DLL is DYNAMIC_BASE. An absolute address of this cave is not in
    the PE relocation table, so it is wrong whenever the image moves.
@@ -456,7 +457,7 @@ done:
     return 1;
 }
 
-int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam) {
+int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam, struct news_source *news) {
     struct win_ctx ctx;
     struct upd_host host;
     unsigned short modpath[520];
@@ -510,22 +511,26 @@ int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam) {
     host.read_file = ctx.read ? w_read : 0;
     host.ctx = &ctx;
     host.game = game;
-    /* Boot compares the manifest too, so WinHTTP is loaded either way.
-       A missing winhttp.dll leaves the button on Unreachable. */
-    if (load_http(&ctx, load, proc) != 0) host.fetch = w_nofetch;
-    /* 2 is the settings toggle. It only refreshes the spam list. */
-    if (mode == 2) {
-        spam_boot(&host, spam, 0);
+    /* Each worker owns its host, handles and scratch. Local repair needs
+       no HTTP library. Mode values match the workers in cave32/updater.s. */
+    if (mode == 4) {
+        res_boot(&host);
         return 0;
     }
-    {
-        int rc = upd_run(&host, mode);
-        /* A missed list must not fail the update check. */
-        if (mode == 0) {
-            spam_boot(&host, spam, 1);
-            res_boot(&host);
-        }
-        return rc;
+    if (load_http(&ctx, load, proc) != 0) host.fetch = w_nofetch;
+    switch (mode) {
+    case 0:
+    case 1:
+        return upd_run(&host, mode, news);
+    case 2:
+    case 3:
+        spam_boot(&host, spam, mode == 3);
+        return 0;
+    case 5:
+        news_run(&host, news);
+        return 0;
+    default:
+        return -1;
     }
 }
 

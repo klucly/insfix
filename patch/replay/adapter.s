@@ -74,6 +74,7 @@ fake_IAT_VALLOC:
 fake_IAT_VFREE:
 fake_IAT_GETMOD: .long 0
 .text
+.globl spam_busy, news_busy, news_pending, news_active
 .globl upd_boot, upd_busy, js_once, menu_pending, menu_real
 .globl replay_paint
 replay_paint:
@@ -122,6 +123,7 @@ replay_log:
     pop ebx
     ret
 .endm
+with_base replay_spam_refresh, service_spam_refresh
 with_base replay_load, load_cache
 with_base replay_save, save_cache
 

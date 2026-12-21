@@ -489,14 +489,7 @@ opt_set:
     call marker_save
     cmp dword ptr [edi + spam_on - spam_state], 0
     je st_out
-    cmp byte ptr [ebx + spam_busy - vars], 0
-    jne st_out
-    mov byte ptr [ebx + spam_busy - vars], 1
-    lea_va eax, spam_worker
-    call upd_kick
-    test eax, eax
-    jnz st_out
-    mov byte ptr [ebx + spam_busy - vars], 0
+    call service_spam_refresh
 st_out:
     pop edi
     pop ebx
@@ -516,14 +509,7 @@ opt_flip:
     call marker_save
     cmp dword ptr [edi + spam_on - spam_state], 0
     je of_out
-    cmp byte ptr [ebx + spam_busy - vars], 0
-    jne of_out
-    mov byte ptr [ebx + spam_busy - vars], 1
-    lea_va eax, spam_worker
-    call upd_kick
-    test eax, eax
-    jnz of_out
-    mov byte ptr [ebx + spam_busy - vars], 0
+    call service_spam_refresh
 of_out:
     pop edi
     pop ebx

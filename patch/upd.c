@@ -722,6 +722,15 @@ static void pull_news(const struct upd_host *host, struct scratch *sc,
     host->release(host->ctx, js);
 }
 
+void news_run(const struct upd_host *host, const struct news_source *source) {
+    struct scratch *sc;
+    if (!source || !source->url[0] || !source->sig[0]) return;
+    sc = host->alloc(host->ctx, sizeof *sc);
+    if (!sc) return;
+    pull_news(host, sc, source->url, source->sig);
+    host->release(host->ctx, sc);
+}
+
 /* 0 is a verified manifest. 1 is no answer. -1 is a bad signature or body
    from every source that answered. Dev, then GitHub.
    On success, news_url and news_sig name the posts from that same source. */
@@ -1043,7 +1052,7 @@ void res_boot(const struct upd_host *host) {
     if (wrote && status_is(host, "same")) write_status(host, "ready", 0);
 }
 
-int upd_run(const struct upd_host *host, int full) {
+int upd_run(const struct upd_host *host, int full, struct news_source *pending) {
     struct scratch *sc;
     struct man_info man;
     struct zip_got got;
@@ -1055,8 +1064,7 @@ int upd_run(const struct upd_host *host, int full) {
     int wrote_dll = 0;
     int rc = -1;
     const char *offered = 0;
-    char news_url[220];
-    char news_sig[220];
+    struct news_source source = {0};
 
     if (!host || !host->game || !host->alloc || !host->release || !host->fetch ||
         !host->write_file || !host->move_file || !host->delete_file || !host->exists)
@@ -1077,8 +1085,8 @@ int upd_run(const struct upd_host *host, int full) {
             write_status(host, "fail", 0);
             return -1;
         }
-        looked = load_manifest(host, sc, &man, news_url, sizeof news_url, news_sig, sizeof news_sig);
-        if (looked == 0) pull_news(host, sc, news_url, news_sig);
+        looked = load_manifest(host, sc, &man, source.url, sizeof source.url, source.sig, sizeof source.sig);
+        if (looked == 0 && pending) *pending = source;
         host->release(host->ctx, sc);
         if (looked > 0) {
             write_status(host, "down", 0);
@@ -1105,14 +1113,14 @@ int upd_run(const struct upd_host *host, int full) {
         write_status(host, "fail", 0);
         return -1;
     }
-    looked = load_manifest(host, sc, &man, news_url, sizeof news_url, news_sig, sizeof news_sig);
+    looked = load_manifest(host, sc, &man, source.url, sizeof source.url, source.sig, sizeof source.sig);
     if (looked > 0) {
         host->release(host->ctx, sc);
         write_status(host, "down", 0);
         return 0;
     }
     if (looked < 0) goto bad;
-    pull_news(host, sc, news_url, news_sig);
+    if (pending) *pending = source;
     if (man.version <= UPD_VERSION) {
         write_status(host, "same", 0);
         rc = 0;

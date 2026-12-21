@@ -136,6 +136,7 @@ static void test_game_dir(void) {
 struct fake {
     char game[512];
     char www[512];
+    int writes;
     int fetches;
     int zip_fetches;
     int saw_busy;
@@ -286,6 +287,7 @@ static int f_write(void *ctx, const unsigned short *wpath, const void *data, uns
         return -1;
     }
     fclose(fp);
+    ++f->writes;
     note_status(f, data, n);
     return 0;
 }
@@ -395,7 +397,9 @@ static int run_mode(int full, const char *game, const char *www, const char *wan
     host.discover = f_discover;
     host.ctx = &fake;
     host.game = game_w;
-    rc = upd_run(&host, full);
+    struct news_source pending = {0};
+    rc = upd_run(&host, full, &pending);
+    news_run(&host, &pending);
     if (read_status(game, state, sizeof state, want_label) != 0) {
         fprintf(stderr, "status mismatch (rc %d)\n", rc);
         return 1;
@@ -469,6 +473,51 @@ static void write_bytes(const char *path, const void *data, unsigned n) {
     if (!fp) return;
     if (n && fwrite(data, 1, n, fp) != n) expect(0, "write spam cfg");
     fclose(fp);
+}
+
+static void test_resources(void) {
+    char dir[] = "/tmp/insfix-repair-XXXXXX";
+    char path[700], state[32];
+    const char *files[] = {"basemodpanel.res", "options.res", "gamesettings.res"};
+    const char *folders[] = {"custom/insfix/resource/ui/gameui", "custom/insfix/resource/ui",
+                             "custom/insfix/resource", "custom/insfix", "custom", "html"};
+    struct fake fake = {0};
+    unsigned short game[512];
+    struct upd_host host = {.alloc = f_alloc, .release = f_release, .read_file = f_read,
+        .write_file = f_write, .move_file = f_move, .delete_file = f_delete,
+        .game = game, .ctx = &fake};
+    if (!mkdtemp(dir)) {
+        expect(0, "resource temp dir");
+        return;
+    }
+    snprintf(fake.game, sizeof fake.game, "%s", dir);
+    put_wide(game, dir);
+    snprintf(path, sizeof path, "%s/html/update_status.js", dir);
+    mkdir_parent(path);
+    const char same[] = "window.UPDATE_STATE=\"same\";";
+    write_bytes(path, same, sizeof same - 1);
+    res_boot(&host);
+    expect(fake.writes == 4, "repair three resources and request restart");
+    expect(!read_status(dir, state, sizeof state, NULL) && !strcmp(state, "ready"), "repair status");
+    res_boot(&host);
+    expect(fake.writes == 4, "second repair leaves matching files alone");
+    const char idle[] = "window.UPDATE_STATE=\"idle\";";
+    write_bytes(path, idle, sizeof idle - 1);
+    snprintf(path, sizeof path, "%s/%s/%s", dir, folders[0], files[1]);
+    unlink(path);
+    res_boot(&host);
+    expect(fake.writes == 5, "one repair preserves update offer");
+    snprintf(path, sizeof path, "%s/html/update_status.js", dir);
+    unlink(path);
+    for (unsigned i = 0; i < sizeof files / sizeof *files; ++i) {
+        snprintf(path, sizeof path, "%s/%s/%s", dir, folders[0], files[i]);
+        unlink(path);
+    }
+    for (unsigned i = 0; i < sizeof folders / sizeof *folders; ++i) {
+        snprintf(path, sizeof path, "%s/%s", dir, folders[i]);
+        rmdir(path);
+    }
+    rmdir(dir);
 }
 
 static void test_spam_boot(void) {
@@ -564,6 +613,7 @@ int main(int argc, char **argv) {
         test_game_dir();
         test_spam();
         test_spam_boot();
+        test_resources();
         if (g_fail) return 1;
         printf("units ok\n");
         return 0;

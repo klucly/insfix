@@ -1,5 +1,6 @@
 /* Execute real paint and worker gates. Only the OS and game are simulated. */
 #include "browser.h"
+#include "../upd.h"
 
 typedef int (__attribute__((stdcall)) *worker)(void *);
 static worker queue[16];
@@ -7,6 +8,9 @@ static int head, tail, reject, calls[6], starts, paints;
 static unsigned char panel[0x200], record[128];
 unsigned char fake_STATS_OBJ[0x200];
 extern unsigned char upd_boot, upd_busy, js_once, menu_pending, menu_real;
+extern unsigned char spam_busy, news_busy;
+extern struct news_source news_pending, news_active;
+extern void replay_spam_refresh(void);
 extern void replay_paint(void *), replay_click(void);
 
 void fake_vm_install(void) {}
@@ -32,8 +36,17 @@ WIN void *service_proc(void *lib, const char *name) {
 }
 
 __attribute__((force_align_arg_pointer))
-int upd_go(void *imports, int mode, void *spam) {
+int upd_go(void *imports, int mode, void *spam, struct news_source *source) {
     assert(imports && spam && mode >= 0 && mode < 6);
+    assert(source == (mode == 5 ? &news_active : &news_pending));
+    if (mode == 0 || mode == 1) {
+        strcpy(source->url, mode ? "second" : "first");
+        strcpy(source->sig, "signature");
+    }
+    if (mode == 5) {
+        assert(!strcmp(source->url, calls[5] ? "second" : "first"));
+        assert(!strcmp(source->sig, "signature"));
+    }
     ++calls[mode];
     return 0;
 }
@@ -55,14 +68,43 @@ void service_tests(void) {
     replay_click();
     panel[0x1b1] = 1;
     replay_paint(panel);
-    assert(tail == 1 && starts == 2 && paints == 3 && menu_real && !menu_pending);
+    assert(tail == 2 && starts == 2 && paints == 3 && menu_real && !menu_pending);
     assert(record[0x30] == 42);
+    replay_spam_refresh();
+    assert(spam_busy && tail == 2);
     finish(0);
-    assert(!upd_busy);
+    assert(!upd_busy && spam_busy);
+    reject = 1;
+    replay_paint(panel);
+    assert(!upd_busy && !news_busy && news_pending.url[0]);
+    reject = 0;
+    replay_paint(panel);
+    assert(upd_busy && news_busy && !news_pending.url[0] && tail == 4);
+    replay_click();
+    assert(tail == 4);
+    finish(3);
+    assert(!spam_busy);
+    /* Finish repair before news and allow the next verified publication. */
+    worker news = queue[head];
+    queue[head] = queue[head + 1];
+    queue[head + 1] = news;
+    finish(4);
     replay_click();
     replay_click();
-    assert(tail == 2 && upd_busy);
+    assert(tail == 5 && upd_busy);
+    queue[head] = queue[head + 1];
+    queue[head + 1] = news;
     finish(1);
+    replay_paint(panel);
+    assert(news_busy && tail == 5);
+    finish(5);
+    replay_paint(panel);
+    finish(5);
+    replay_spam_refresh();
+    replay_spam_refresh();
+    finish(2);
+    replay_paint(panel);
+    assert(tail == head && calls[4] == 1 && calls[0] == 1 && calls[3] == 1);
     reject = 1;
     replay_click();
     assert(!upd_busy && calls[1] == 2); /* Existing synchronous fallback. */

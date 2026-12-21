@@ -280,3 +280,13 @@ spam_state:
 spam_on:
     .long 1
 spam_state_end:
+
+# Service launch flags are owned by the menu thread. Workers release busy
+# bytes after all writes. Keep existing offsets above intact.
+spam_started: .byte 0
+repair_started: .byte 0
+news_busy: .byte 0
+.balign 4
+.equ NEWS_SIZE, 440
+news_pending: .space NEWS_SIZE
+news_active: .space NEWS_SIZE
