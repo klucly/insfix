@@ -225,65 +225,6 @@ static int w_exists(void *ctx, const unsigned short *path) {
     return 1;
 }
 
-static int split_url(const char *url, unsigned short *host, unsigned hostcap, unsigned *port,
-                     unsigned short *path, unsigned pathcap, int *secure) {
-    const char *p;
-    const char *slash;
-    const char *colon;
-    unsigned i;
-    unsigned prt = 80;
-    *secure = 0;
-    if (url[0] == 'h' && url[1] == 't' && url[2] == 't' && url[3] == 'p' &&
-        url[4] == 's' && url[5] == ':' && url[6] == '/' && url[7] == '/') {
-        *secure = 1;
-        prt = 443;
-        p = url + 8;
-    } else if (url[0] == 'h' && url[1] == 't' && url[2] == 't' && url[3] == 'p' &&
-               url[4] == ':' && url[5] == '/' && url[6] == '/') {
-        p = url + 7;
-    } else {
-        return -1;
-    }
-    slash = p;
-    while (*slash && *slash != '/') slash++;
-    if (*slash != '/') return -1;
-    colon = p;
-    while (colon < slash && *colon != ':') colon++;
-    if (colon == p) return -1;
-    if ((unsigned)(colon - p) + 1 > hostcap) return -1;
-    for (i = 0; p + i < colon; i++) {
-        unsigned char c = (unsigned char)p[i];
-        if (c <= 0x20 || c >= 0x7f || c == '@') return -1;
-        host[i] = c;
-    }
-    host[i] = 0;
-    if (colon < slash) {
-        const char *d = colon + 1;
-        unsigned v = 0;
-        if (d == slash) return -1;
-        while (d < slash) {
-            if (*d < '0' || *d > '9') return -1;
-            v = v * 10u + (unsigned)(*d - '0');
-            if (v > 65535u) return -1;
-            d++;
-        }
-        if (v == 0) return -1;
-        prt = v;
-    }
-    i = 0;
-    while (slash[i]) {
-        unsigned char c = (unsigned char)slash[i];
-        if (c <= 0x20 || c >= 0x7f) return -1;
-        if (i + 1 >= pathcap) return -1;
-        path[i] = c;
-        i++;
-    }
-    if (i == 0) return -1;
-    path[i] = 0;
-    *port = prt;
-    return 0;
-}
-
 static int w_fetch(void *ctx, const char *url, unsigned char *dst, unsigned cap, unsigned *out) {
     struct win_ctx *w = (struct win_ctx *)ctx;
     unsigned short host[128];
@@ -304,7 +245,7 @@ static int w_fetch(void *ctx, const char *url, unsigned char *dst, unsigned cap,
     int i;
     static const char agent_a[] = "insfix";
     static const char verb_a[] = "GET";
-    if (split_url(url, host, 128, &port, path, 200, &secure) != 0) return -1;
+    if (upd_split_url(url, host, path, &port, &secure) != 0) return -1;
     if (secure) flags = 0x00800000u; /* WINHTTP_FLAG_SECURE */
     for (i = 0; agent_a[i]; i++) agent[i] = (unsigned char)agent_a[i];
     agent[i] = 0;
@@ -401,7 +342,6 @@ static int w_discover(void *ctx, char *url, unsigned cap) {
     int n;
     int started = 0;
     unsigned i;
-    unsigned o;
     if (!w || !w->load || !w->proc || !url || cap < 16) return 1;
     ws = w->load("ws2_32.dll", 0, 0);
     if (!ws) return 1;
@@ -436,18 +376,7 @@ static int w_discover(void *ctx, char *url, unsigned cap) {
     dest[7] = 255;
     if (send_to(sock, "INSFIX?", 7, 0, dest, 16) != 7) goto done;
     n = recv_from(sock, buf, (int)sizeof buf - 1, 0, dest, &fromlen);
-    if (n < 14) goto done;
-    buf[n] = 0;
-    for (i = 0; i < 14; i++) {
-        if (buf[i] != "INSFIX http://"[i]) goto done;
-    }
-    o = 0;
-    for (i = 7; buf[i] && buf[i] > 0x20 && buf[i] < 0x7f; i++) {
-        if (o + 1 >= cap) goto done;
-        url[o++] = buf[i];
-    }
-    url[o] = 0;
-    if (o < 12) goto done;
+    if (n < 0 || upd_beacon(buf, (unsigned)n, url, cap) != 0) goto done;
     close_sock(sock);
     cleanup();
     return 0;

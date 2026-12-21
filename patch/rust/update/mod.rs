@@ -4,6 +4,7 @@ mod files;
 mod host;
 mod package;
 pub(crate) mod spam;
+mod transport;
 
 use crate::buffer::{Writer, cstring};
 use core::ffi::{CStr, c_char};

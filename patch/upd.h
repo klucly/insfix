@@ -28,6 +28,12 @@ struct upd_host {
                      unsigned cap, unsigned *out);
 };
 
+/* The WinHTTP and discovery adapters consume the outputs only on success.
+   host and path must hold 128 and 200 UTF-16 units respectively. */
+int upd_split_url(const char *url, unsigned short host[128], unsigned short path[200],
+                  unsigned *port, int *secure);
+int upd_beacon(const char *packet, unsigned n, char *url, unsigned cap);
+
 /* Two banks so a refresh can publish a finished list while the menu
    thread is still reading the other one. `on` is 1 while the player
    wants spam servers hidden. The dword layout matches the asm block

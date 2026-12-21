@@ -58,6 +58,8 @@ core::arch::global_asm!(
     aligned menu_command, 2
     aligned menu_filters_fill, 3
     aligned menu_rule, 3
+    aligned upd_split_url, 5
+    aligned upd_beacon, 4
     aligned upd_parent_game, 4
     aligned upd_run, 3
     aligned news_run, 2

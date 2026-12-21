@@ -56,7 +56,7 @@ Run `python3 patch/test_browser.py -v` to replay synthetic browser events agains
 
 To build all four x86 DLLs in isolation, run `python3 patch/build_all.py --models MODEL_DIRECTORY --out NEW_DIRECTORY`. Supply the original DLLs under `pristine/` in game layout or use `--pristine DIRECTORY`. The build needs the public enrollment metadata, 32-bit build tools and a model directory containing loose models or VPKs. The output includes DLLs, generated headers and build logs. Installation and release preparation are separate steps.
 
-The [client runtime](patch/rust/lib.rs) builds with Rust 1.92.0 (install the target with `rustup target add i586-unknown-linux-gnu`), GNU binutils and GCC multilib. The builder links a freestanding 32-bit object. Players need no Rust installation. See [replay](patch/replay/README.md) and the [C comparison](experiments/rust-browser/README.md) for validation.
+The [client runtime](patch/rust/README.md) builds with Rust 1.92.0 (install the target with `rustup target add i586-unknown-linux-gnu`), GNU binutils and GCC multilib. The builder links a freestanding 32-bit object. Players need no Rust installation. See [replay](patch/replay/README.md) and the [C comparison](experiments/rust-browser/README.md) for validation.
 
 `patch/build.py` rebuilds the DLL from an original `client.dll` and refuses to write it if any overwritten byte is not the expected original. `BYTELOG.md` lists every changed site, the original bytes, and the patched bytes.
 

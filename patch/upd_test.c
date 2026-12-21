@@ -117,6 +117,34 @@ static unsigned cstr_len(const char *s) {
     return n;
 }
 
+static void test_transport(void) {
+    unsigned short host[128], path[200];
+    unsigned port = 0;
+    int secure = 0;
+    const char reply[] = "INSFIX http://dev.local:8765\r\n";
+    char address[180];
+    expect(!upd_split_url("https://github.com/a?b", host, path, &port, &secure)
+           && secure == 1 && port == 443 && !memcmp(host, u"github.com", sizeof u"github.com")
+           && !memcmp(path, u"/a?b", sizeof u"/a?b"), "HTTPS defaults and UTF-16 strings");
+    expect(!upd_split_url("http://dev/", host, path, &port, &secure)
+           && !secure && port == 80 && path[0] == '/' && !path[1], "HTTP root");
+    expect(!upd_split_url("http://dev:0008765/feed", host, path, &port, &secure)
+           && !secure && port == 8765, "dev port");
+    expect(!upd_split_url("https://dev:65535/", host, path, &port, &secure)
+           && secure && port == 65535, "maximum port");
+    const char *invalid[] = {"http://dev:0/", "http://dev:/", "http://dev:65536/",
+                             "http://dev", "https://a@b/", "http:///a", "http://dev/a b"};
+    for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i)
+        expect(upd_split_url(invalid[i], host, path, &port, &secure) == -1, invalid[i]);
+    expect(!upd_beacon(reply, sizeof reply - 1, address, sizeof address)
+           && !strcmp(address, "http://dev.local:8765"), "discovery line");
+    expect(!upd_beacon(reply, sizeof reply - 3, address, sizeof address)
+           && !strcmp(address, "http://dev.local:8765"), "discovery byte count");
+    expect(upd_beacon(reply, sizeof reply - 1, address, strlen("http://dev.local:8765")),
+           "discovery output needs space for NUL");
+    expect(upd_beacon(reply, 14, address, sizeof address), "incomplete discovery reply");
+}
+
 static void test_game_dir(void) {
     unsigned short mod[80];
     unsigned short out[80];
@@ -621,6 +649,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "units") == 0) {
         test_crypto();
         test_game_dir();
+        test_transport();
         test_spam();
         test_spam_boot();
         test_resources();
