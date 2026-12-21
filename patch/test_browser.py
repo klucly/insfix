@@ -81,7 +81,7 @@ def compile_replay(work):
     subprocess.run(["gcc", "-m32", "-O2", "-Wall", "-Wextra", "-Werror", "-no-pie",
                     FIXTURES / "scenarios.c", FIXTURES / "cache.c", FIXTURES / "refresh.c",
                     FIXTURES / "arrival.c", FIXTURES / "services.c", FIXTURES / "mute.c",
-                    FIXTURES / "tables.c", FIXTURES / "home.c", "adapter.o",
+                    FIXTURES / "tables.c", FIXTURES / "home.c", FIXTURES / "runtime.c", "adapter.o",
                     "runtime.o",
                     "upd.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
     return work / "replay"
@@ -137,6 +137,9 @@ class BrowserReplay(unittest.TestCase):
 
     def test_home_cycles(self):
         subprocess.run([self.binary, "home-cycles"], cwd=self.binary.parent, check=True, timeout=10)
+
+    def test_runtime(self):
+        subprocess.run([self.binary, "runtime"], cwd=self.binary.parent, check=True, timeout=5)
 
     def test_tables(self):
         subprocess.run([self.binary, "tables"], cwd=self.binary.parent, check=True, timeout=5)

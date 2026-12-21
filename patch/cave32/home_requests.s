@@ -13,66 +13,47 @@ hook_url:
     mov esi, [esp + 20]
     test esi, esi
     jz hu_orig
-    lea_va edi, s_unfav
-    call url_prefix
+    sub esp, 8
+    push esp
+    push esi
+    call menu_command
+    add esp, 8
+    pop ecx
+    pop edx
     test eax, eax
-    jz hu_try
-    mov bl, 0
-    jmp hu_go
+    jz hu_orig
+    cmp eax, 1
+    je hu_done
+    cmp eax, 3
+    ja hu_try
+    sete bl
+    mov eax, ecx
+    call fav_apply
+    jmp hu_done
 hu_try:
-    mov esi, [esp + 20]
-    lea_va edi, s_restart
-    call url_prefix
-    test eax, eax
-    jz hu_upd
+    cmp eax, 4
+    jne hu_upd
     call upd_restart_go
     jmp hu_done
 hu_upd:
-    mov esi, [esp + 20]
-    lea_va edi, s_update
-    call url_prefix
-    test eax, eax
-    jz hu_favs
+    cmp eax, 5
+    jne hu_favs
     call upd_click
     jmp hu_done
 hu_favs:
-    mov esi, [esp + 20]
-    lea_va edi, s_favs
-    call url_prefix
-    test eax, eax
-    jz hu_filt
+    cmp eax, 6
+    jne hu_reload
     call base
     mov ebx, eax
     call fav_sync
     jmp hu_done
-hu_filt:
-    mov esi, [esp + 20]
-    lea_va edi, s_filt
-    call url_prefix
-    test eax, eax
-    jz hu_reload
-    call filt_apply
-    jmp hu_done
 hu_reload:
-    mov esi, [esp + 20]
-    lea_va edi, s_reload
-    call url_prefix
-    test eax, eax
-    jz hu_fav
+    cmp eax, 7
+    jne hu_filt
     call menu_refresh
     jmp hu_done
-hu_fav:
-    mov esi, [esp + 20]
-    lea_va edi, s_fav
-    call url_prefix
-    test eax, eax
-    jz hu_orig
-    mov bl, 1
-hu_go:
-    call parse_addr
-    test ecx, ecx
-    jz hu_done
-    call fav_apply
+hu_filt:
+    call filt_apply
 hu_done:
     pop ebx
     pop edi
@@ -127,44 +108,11 @@ menu_note:
     je mn_out
     jmp mn_flush
 mn_fill:
-    mov ax, [ebp]
-    mov [edi + O_CPORT], ax
-    mov ax, [ebp + 2]
-    mov [edi + O_QPORT], ax
-    mov eax, [ebp + 4]
-    mov [edi + O_IP], eax
-    mov eax, [ebp + 8]
-    mov [edi + O_PING], eax
-    mov eax, [ebp + 0x94]
-    mov [edi + O_PLAYERS], eax
-    mov eax, [ebp + 0x98]
-    mov [edi + O_MAXP], eax
-    mov eax, [ebp + 0x9c]
-    mov [edi + O_BOTS], eax
-    mov al, [ebp + 0xa0]
-    mov [edi + O_PASS], al
-    push esi
+    push 1
+    push ebp
     push edi
-    lea esi, [ebp + 0xac]
-    lea edi, [edi + O_NAME]
-    mov ecx, 64
-    call copy_cap
-    pop edi
-    push edi
-    lea esi, [ebp + 0x2e]
-    lea edi, [edi + O_MAP]
-    mov ecx, 32
-    call copy_cap
-    pop edi
-    pop esi
-    push edi
-    lea edi, [edi + O_MODE]
-    mov ecx, ebp
-    call grab_mode
-    pop edi
-    # A refresh publishes this row once the bit is set. The finish drops
-    # rows that never got it. The first query never compacts on it.
-    or dword ptr [edi + O_FLAGS], F_SEEN
+    call server_arrive
+    add esp, 12
 mn_flush:
     call menu_flush
 mn_out:
@@ -173,49 +121,10 @@ mn_out:
     pop esi
     ret
 
-# Copy one filter. esi = key, eax = value, edi = record. Preserves ebx, ebp.
-menu_pair:
-    push esi
-    push edi
-    push eax
-    mov ecx, 255
-    call copy_cap
-    pop eax
-    pop edi
-    push edi
-    lea edi, [edi + 0x100]
-    mov esi, eax
-    mov ecx, 255
-    call copy_cap
-    pop edi
-    pop esi
-    ret
-
-# Fill the internet-list filters the browser still sends: dedicated, secure,
-# and not an ignored match. The version tag is added when the game adds it.
-# eax = filter count. ebx = vars. Preserves ebx, esi, edi, ebp.
+# Resolve the optional game version before filling the Steam filter pairs.
 menu_filters:
     push esi
-    push edi
-    push ebp
-    lea edi, [ebx + mfilt - vars]
-    xor eax, eax
-    mov ecx, 512
-    cld
-    rep stosd
-    lea edi, [ebx + mfilt - vars]
-    lea_va esi, s_f_ded
-    lea_va eax, s_f_one
-    call menu_pair
-    lea edi, [ebx + mfilt + 0x200 - vars]
-    lea_va esi, s_f_sec
-    lea_va eax, s_f_one
-    call menu_pair
-    lea edi, [ebx + mfilt + 0x400 - vars]
-    lea_va esi, s_f_nor
-    lea_va eax, s_f_ign
-    call menu_pair
-    mov ebp, 3
+    xor esi, esi
     lea_va ecx, 0x1072cfc8
     mov eax, [ecx]
     test eax, eax
@@ -231,24 +140,14 @@ menu_filters:
     test eax, eax
     jz mfl_out
     call dword ptr [eax + 0x19c]
-    push eax
-    lea edi, [ebx + mfilt + 0x600 - vars]
-    lea_va esi, s_f_and
-    mov ecx, 255
-    call copy_cap
-    lea edi, [ebx + mfilt + 0x700 - vars]
-    mov byte ptr [edi], 0x76
-    inc edi
-    mov byte ptr [edi], 0x3a
-    inc edi
-    pop eax
-    call js_utoa
-    mov byte ptr [edi], 0
-    mov ebp, 4
+    mov esi, 1
 mfl_out:
-    mov eax, ebp
-    pop ebp
-    pop edi
+    push eax
+    push esi
+    lea eax, [ebx + mfilt - vars]
+    push eax
+    call menu_filters_fill
+    add esp, 12
     pop esi
     ret
 
@@ -284,32 +183,6 @@ mrn_loop:
     mov [ebx + mq_row - vars], esi
 mrn_out:
     pop ebp
-    pop edi
-    pop esi
-    ret
-
-# esi = key, edi = literal. eax = 1 when equal. Preserves ebx, ebp.
-menu_streq:
-    push esi
-    push edi
-    push ebx
-mst_loop:
-    mov al, [esi]
-    mov bl, [edi]
-    cmp al, bl
-    jne mst_no
-    test al, al
-    jz mst_yes
-    inc esi
-    inc edi
-    jmp mst_loop
-mst_yes:
-    mov eax, 1
-    jmp mst_out
-mst_no:
-    xor eax, eax
-mst_out:
-    pop ebx
     pop edi
     pop esi
     ret
@@ -442,49 +315,11 @@ rules_responded:
     jae rrs_leave
     imul edi, esi, ESIZE
     lea edi, [ebx + edi + mtab - vars]
-    mov esi, [ebp + 8]
+    push dword ptr [ebp + 12]
+    push dword ptr [ebp + 8]
     push edi
-    lea_va edi, s_mod
-    call menu_streq
-    pop edi
-    test eax, eax
-    jz rrs_mode
-    mov esi, [ebp + 12]
-    xor eax, eax
-rrs_dig:
-    mov dl, [esi]
-    cmp dl, 0x30
-    jb rrs_mod
-    cmp dl, 0x39
-    ja rrs_mod
-    lea eax, [eax + eax * 4]
-    add eax, eax
-    movzx edx, dl
-    sub edx, 0x30
-    add eax, edx
-    inc esi
-    jmp rrs_dig
-rrs_mod:
-    test eax, eax
-    setnz al
-    mov [edi + O_MOD], al
-    jmp rrs_leave
-rrs_mode:
-    cmp byte ptr [edi + O_MODE], 0
-    jne rrs_leave
-    mov esi, [ebp + 8]
-    push edi
-    lea_va edi, s_gmode
-    call menu_streq
-    pop edi
-    test eax, eax
-    jz rrs_leave
-    mov esi, [ebp + 12]
-    push edi
-    lea edi, [edi + O_MODE]
-    mov ecx, 32
-    call copy_cap
-    pop edi
+    call menu_rule
+    add esp, 12
 rrs_leave:
     call menu_depth_leave
     pop edi

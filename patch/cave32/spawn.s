@@ -91,48 +91,11 @@ so_z:
     cmp eax, ecx
     jb so_z
     pop edi
-    mov ax, [edi + O_CPORT]
-    mov [edx], ax
-    mov ax, [edi + O_QPORT]
-    mov [edx + 2], ax
-    mov eax, [edi + O_IP]
-    mov [edx + 4], eax
-    mov eax, [edi + O_PING]
-    mov [edx + 8], eax
-    mov byte ptr [edx + 0xc], 1
-    mov eax, [edi + O_PLAYERS]
-    mov [edx + 0x94], eax
-    mov eax, [edi + O_MAXP]
-    mov [edx + 0x98], eax
-    mov eax, [edi + O_BOTS]
-    mov [edx + 0x9c], eax
-    mov al, [edi + O_PASS]
-    mov [edx + 0xa0], al
-    push edx
     push edi
-    lea esi, [ebx + s_game - vars]
-    lea edi, [edx + 0x0e]
-    mov ecx, 32
-    call copy_cap
-    pop edi
-    pop edx
     push edx
-    push edi
-    lea esi, [edi + O_MAP]
-    lea edi, [edx + 0x2e]
-    mov ecx, 32
-    call copy_cap
-    pop edi
+    call server_restore
     pop edx
-    push edx
-    push edi
-    lea esi, [edi + O_NAME]
-    lea edi, [edx + 0xac]
-    mov ecx, 64
-    call copy_cap
-    pop edi
-    pop edx
-    call write_tags
+    add esp, 4
     push edx
     mov ecx, [ebp - 4]
     call ITEMCOPY

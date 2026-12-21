@@ -250,16 +250,6 @@ fav_find:
     add esp, 16
     ret
 
-# esi = menu or browser row. js_utoa needs a numeric 0 or 1.
-row_fav:
-    mov eax, [esi + O_IP]
-    movzx edx, word ptr [esi + O_CPORT]
-    call fav_find
-    test eax, eax
-    setnz al
-    movzx eax, al
-    ret
-
 # Push the common Home table arguments after any operation-specific ones.
 .macro home_tables
     push dword ptr [ebx + fcount - vars]
@@ -475,102 +465,4 @@ fom_out:
     pop ebp
     pop edi
     pop esi
-    ret
-
-# esi = "a.b.c.d:port" and a NUL. ecx = 1 on success, eax = ip, edx = port.
-# Preserves ebx, esi, edi, ebp.
-parse_addr:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    xor edi, edi
-    mov bl, 4
-pa_oct:
-    xor eax, eax
-pa_dig:
-    mov cl, [esi]
-    cmp cl, 0x30
-    jb pa_sep
-    cmp cl, 0x39
-    ja pa_sep
-    inc esi
-    imul eax, eax, 10
-    movzx ecx, cl
-    sub ecx, 0x30
-    add eax, ecx
-    cmp eax, 255
-    ja pa_bad
-    jmp pa_dig
-pa_sep:
-    cmp bl, 1
-    je pa_colon
-    cmp cl, 0x2e
-    jne pa_bad
-    inc esi
-    shl edi, 8
-    or edi, eax
-    dec bl
-    jmp pa_oct
-pa_colon:
-    cmp cl, 0x3a
-    jne pa_bad
-    inc esi
-    shl edi, 8
-    or edi, eax
-    xor eax, eax
-pa_port:
-    mov cl, [esi]
-    cmp cl, 0x30
-    jb pa_pend
-    cmp cl, 0x39
-    ja pa_pend
-    inc esi
-    imul eax, eax, 10
-    movzx ecx, cl
-    sub ecx, 0x30
-    add eax, ecx
-    cmp eax, 65535
-    ja pa_bad
-    jmp pa_port
-pa_pend:
-    test eax, eax
-    jz pa_bad
-    cmp byte ptr [esi], 0
-    jne pa_bad
-    mov edx, eax
-    mov eax, edi
-    mov ecx, 1
-    jmp pa_out
-pa_bad:
-    xor ecx, ecx
-pa_out:
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
-    ret
-
-# esi = url, edi = literal. eax = 1 and esi is past the literal on a match.
-# Preserves ebx, edi, ebp.
-url_prefix:
-    push edi
-    push ebx
-up_loop:
-    mov al, [edi]
-    test al, al
-    jz up_yes
-    cmp al, [esi]
-    jne up_no
-    inc esi
-    inc edi
-    jmp up_loop
-up_yes:
-    mov eax, 1
-    jmp up_out
-up_no:
-    xor eax, eax
-up_out:
-    pop ebx
-    pop edi
     ret

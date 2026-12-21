@@ -2,62 +2,32 @@
 # Both are 0 when this panel has no widget. Index 0 is a real child.
 # Preserves ebx, esi, edi, ebp, ecx.
 bind_get:
-    xor eax, eax
-    xor edx, edx
-    test ecx, ecx
-    jz bg_out
-    cmp ecx, [edi + O_PANEL]
-    jne bg_2
-    mov eax, [edi + O_HANDLE]
-    mov edx, [edi + O_ENTRY]
-    jmp bg_out
-bg_2:
-    cmp ecx, [edi + O_PANEL2]
-    jne bg_out
-    mov eax, [edi + O_HANDLE2]
-    mov edx, [edi + O_ENTRY2]
-bg_out:
+    push ecx
+    push edi
+    call widget_get
+    add esp, 4
+    pop ecx
     ret
 
-# edi = row, ecx = panel, eax = child index, edx = entry.
-# An empty first slot, or a slot already on this panel, is written first.
-# Preserves ebx, esi, edi, ebp, ecx, eax, edx.
+# edi = row, ecx = panel, eax = child, edx = entry. Preserve all four.
 bind_set:
-    test ecx, ecx
-    jz bs_out
-    cmp dword ptr [edi + O_PANEL], 0
-    je bs_1
-    cmp ecx, [edi + O_PANEL]
-    je bs_1
-    mov [edi + O_HANDLE2], eax
-    mov [edi + O_PANEL2], ecx
-    mov [edi + O_ENTRY2], edx
-    jmp bs_out
-bs_1:
-    mov [edi + O_HANDLE], eax
-    mov [edi + O_PANEL], ecx
-    mov [edi + O_ENTRY], edx
-bs_out:
+    push edx
+    push eax
+    push ecx
+    push edi
+    call widget_set
+    add esp, 4
+    pop ecx
+    pop eax
+    pop edx
     ret
 
-# edi = row, ecx = panel. Clears only the slot for this panel.
-# Preserves ebx, esi, edi, ebp, ecx.
 bind_clear:
-    test ecx, ecx
-    jz bc_out
-    cmp ecx, [edi + O_PANEL]
-    jne bc_2
-    mov dword ptr [edi + O_ENTRY], 0
-    mov dword ptr [edi + O_HANDLE], 0
-    mov dword ptr [edi + O_PANEL], 0
-    jmp bc_out
-bc_2:
-    cmp ecx, [edi + O_PANEL2]
-    jne bc_out
-    mov dword ptr [edi + O_ENTRY2], 0
-    mov dword ptr [edi + O_HANDLE2], 0
-    mov dword ptr [edi + O_PANEL2], 0
-bc_out:
+    push ecx
+    push edi
+    call widget_clear
+    add esp, 4
+    pop ecx
     ret
 
 # ecx = page. Points mm and list at that page and remembers it.
@@ -117,61 +87,43 @@ pf_out:
 
 # edi = row. Forget both pages without dereferencing stale widgets.
 bind_forget_both:
-    mov dword ptr [edi + O_ENTRY], 0
-    mov dword ptr [edi + O_HANDLE], 0
-    mov dword ptr [edi + O_PANEL], 0
-    mov dword ptr [edi + O_ENTRY2], 0
-    mov dword ptr [edi + O_HANDLE2], 0
-    mov dword ptr [edi + O_PANEL2], 0
-    ret
-
-# ebx = vars. Forget every widget pointer. Does not read those pointers.
-# Keeps the playlist bit. Preserves ebx, ebp.
-wipe_slots:
-    push esi
-    push edi
-    xor esi, esi
-ws_loop:
-    cmp esi, [ebx + count - vars]
-    jge ws_q
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    call bind_forget_both
-    and dword ptr [edi + O_FLAGS], F_PL
-    inc esi
-    jmp ws_loop
-ws_q:
-    call rules_reset
-    pop edi
-    pop esi
-    ret
-
-# ebx = vars. Drop this page's widget slot. The entry is not read.
-# Preserves ebx, ebp.
-clear_page_slots:
-    push esi
-    push edi
+    push eax
     push ecx
+    push edx
+    push edi
+    call widget_forget
+    add esp, 4
+    pop edx
+    pop ecx
+    pop eax
+    ret
+
+# Panel zero resets both slots and transient flags for the whole pool.
+wipe_slots:
+    push 0
+    push dword ptr [ebx + count - vars]
+    lea eax, [ebx + tab - vars]
+    push eax
+    call widgets_reset
+    add esp, 12
+    jmp rules_reset
+
+clear_page_slots:
     mov eax, [ebx + list - vars]
     test eax, eax
-    jz cps_out
-    mov ecx, [eax + 0x194]
-    test ecx, ecx
-    jz cps_out
-    xor esi, esi
-cps_loop:
-    cmp esi, [ebx + count - vars]
-    jge cps_out
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    call bind_clear
-    inc esi
-    jmp cps_loop
-cps_out:
+    jz 1f
+    mov eax, [eax + 0x194]
+    test eax, eax
+    jz 1f
+    push ecx
+    push eax
+    push dword ptr [ebx + count - vars]
+    lea eax, [ebx + tab - vars]
+    push eax
+    call widgets_reset
+    add esp, 12
     pop ecx
-    pop edi
-    pop esi
-    ret
+1:  ret
 
 # ebx = vars. eax = 1 when this page still has a live row widget.
 # Preserves ebx, ebp.

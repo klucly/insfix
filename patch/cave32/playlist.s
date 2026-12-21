@@ -58,7 +58,7 @@ ms_out:
     pop ebx
     ret
 
-# cdecl comparator for browser.c. Forward both arguments unchanged.
+# cdecl comparator for rust/filter.rs. Forward both arguments unchanged.
 .globl browser_compare
 browser_compare:
     jmp STRICMP

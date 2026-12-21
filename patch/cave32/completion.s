@@ -121,52 +121,17 @@ rq_yes:
 # reply does not call this. The rules queue is rebuilt from what remains.
 # The cap stays 512.
 compact:
-    push esi
-    push edi
-    push ebp
-    xor esi, esi
-    xor ebp, ebp
-cp_pack:
-    cmp esi, [ebx + count - vars]
-    jge cp_counted
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    test dword ptr [edi + O_FLAGS], F_SEEN
-    jnz cp_keep
-    cmp byte ptr [ebx + req_scoped - vars], 0
-    je cp_drop
-    lea ecx, [edi + O_PL]
-    lea edx, [edi + O_MODE]
-    call req_covers
-    test eax, eax
-    jz cp_keep
-cp_drop:
-    call bind_forget_both
-    jmp cp_step
-cp_keep:
-    cmp ebp, esi
-    je cp_held
-    push esi
-    mov esi, edi
-    mov ecx, ESIZE
-    imul eax, ebp, ESIZE
-    lea edi, [ebx + eax + tab - vars]
-    cld
-    rep movsb
-    pop esi
-cp_held:
-    inc ebp
-cp_step:
-    inc esi
-    jmp cp_pack
-cp_counted:
-    mov [ebx + count - vars], ebp
-    pop ebp
-    call rules_requeue
-cp_out:
-    pop edi
-    pop esi
-    ret
+    movzx eax, byte ptr [ebx + req_scoped - vars]
+    push eax
+    lea eax, [ebx + req_pl - vars]
+    push eax
+    push dword ptr [ebx + count - vars]
+    lea eax, [ebx + tab - vars]
+    push eax
+    call pool_compact
+    add esp, 16
+    mov [ebx + count - vars], eax
+    jmp rules_requeue
 
 # ebx = vars. Log the saved-list line once per failed reply.
 log_saved:

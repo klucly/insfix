@@ -531,13 +531,14 @@ def assemble(source_root):
         "MMAX": 128, "FMAX": 64, "FSIZE": 12, "F_SEEN": 16,
         "MAXN": 512, "ESIZE": 252, "F_PL": 1, "O_IP": 0, "O_CPORT": 4, "O_QPORT": 6,
         "F_QUEUED": 2, "F_FLY": 4, "O_ENTRY": 12, "O_ENTRY2": 244,
+        "O_HANDLE": 16, "O_PANEL": 20, "O_HANDLE2": 236, "O_PANEL2": 240,
         "O_FLAGS": 8, "O_PING": 24, "O_PLAYERS": 28, "O_MAXP": 32,
         "O_BOTS": 36, "O_PASS": 40, "O_OFFICIAL": 41, "O_MOD": 42,
         "O_NAME": 44, "O_MAP": 108, "O_PL": 140, "O_MODE": 204,
     }.items():
         if sym.get(field) != offset:
             raise SystemExit(f"browser row layout changed at {field}")
-    for table in ("count", "tab", "mcount", "mtab", "mstage", "ftab", "qhead", "queue"):
+    for table in ("count", "tab", "mcount", "mtab", "mstage", "ftab", "rowtmp", "qhead", "queue"):
         if sym[table] % 4:
             raise SystemExit(f"misaligned Rust input: {table}")
     if sym["qtail"] != sym["qhead"] + 4 or sym["tab"] - sym["queue"] != 512 * 4:

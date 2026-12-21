@@ -2,10 +2,13 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod bindings;
 mod cache;
 mod filter;
 mod home;
+mod menu;
 mod pool;
+mod server;
 
 use core::mem::{offset_of, size_of};
 
@@ -33,6 +36,24 @@ core::arch::global_asm!(
     ret
     .size \name, . - \name
     .endm
+    aligned widget_get, 2
+    aligned widget_set, 4
+    aligned widget_clear, 2
+    aligned widget_forget, 1
+    aligned widgets_reset, 3
+    aligned widget_find, 4
+    aligned entry_find, 3
+    aligned pool_compact, 4
+    aligned server_tags, 2
+    aligned server_peek, 3
+    aligned server_stats, 2
+    aligned server_refresh, 2
+    aligned server_arrive, 3
+    aligned server_restore, 2
+    aligned menu_line, 4
+    aligned menu_command, 2
+    aligned menu_filters_fill, 3
+    aligned menu_rule, 3
     aligned browser_matches, 3
     aligned browser_humans, 2
     aligned browser_flag_rejects, 2

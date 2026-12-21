@@ -691,32 +691,10 @@ ai_hit:
     je ai_copy
     and dword ptr [edi + O_FLAGS], 0xffffff7f
 ai_copy:
-    mov edx, eax
-    mov eax, [edx + 8]
-    mov [edi + O_PING], eax
-    mov eax, [edx + 0x94]
-    mov [edi + O_PLAYERS], eax
-    mov eax, [edx + 0x98]
-    mov [edi + O_MAXP], eax
-    mov eax, [edx + 0x9c]
-    mov [edi + O_BOTS], eax
-    mov al, [edx + 0xa0]
-    mov [edi + O_PASS], al
-    push edx
+    push eax
     push edi
-    lea esi, [edx + 0xac]
-    lea edi, [edi + O_NAME]
-    mov ecx, 64
-    call copy_cap
-    pop edi
-    pop edx
-    push edx
-    push edi
-    lea esi, [edx + 0x2e]
-    lea edi, [edi + O_MAP]
-    mov ecx, 32
-    call copy_cap
-    pop edi
+    call server_stats
+    add esp, 4
     pop edx
     mov ecx, [edi + O_ENTRY]
     cmp ecx, [esp + 12]

@@ -18,7 +18,7 @@ fn coop(mode: &CStr) -> bool {
         || is(c"conquer", mode)
 }
 
-fn matches(page: &CStr, playlist: &CStr, mode: Option<&CStr>) -> bool {
+pub(super) fn matches(page: &CStr, playlist: &CStr, mode: Option<&CStr>) -> bool {
     if is(c"nwi/all_default_coop", page) {
         is(c"nwi/conquer", playlist)
             || is(c"nwi/coop", playlist)

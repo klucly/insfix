@@ -1,183 +1,12 @@
-# ecx = gameserveritem, edi = row. Copies p: into the playlist and g: into
-# the mode. A tag matches only at the start of a comma-separated token, so
-# cp:123 is not a playlist. Tags with no p: leave a saved playlist in place.
-# Preserves ebx, edi, and ebp.
+# ecx = gameserveritem, edi = row.
 parse_tags:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    mov ebp, esp
-    sub esp, 8
-    mov [ebp - 4], ecx
-    mov dword ptr [ebp - 8], 0
     test ecx, ecx
-    jz pt_out
-    cmp byte ptr [ecx + 0xec], 0
-    jz pt_out
-    lea esi, [ecx + 0xec]
-    lea edx, [esi + 128]
-pt_tok:
-    mov eax, esi
-    inc eax
-    cmp eax, edx
-    jae pt_done
-    cmp byte ptr [esi], 0
-    jz pt_done
-    cmp byte ptr [esi], 0x70
-    jne pt_try_g
-    cmp byte ptr [esi + 1], 0x3a
-    jne pt_skip
-    add esi, 2
-    cmp esi, edx
-    jae pt_done
-    mov edi, [ebp + 4]
-    lea edi, [edi + O_PL]
-    mov ecx, edx
-    sub ecx, esi
-    cmp ecx, 63
-    jbe pt_plim
-    mov ecx, 63
-pt_plim:
-    call tok_copy
-    mov edi, [ebp + 4]
-    cmp byte ptr [edi + O_PL], 0
-    jz pt_between
-    or dword ptr [edi + O_FLAGS], F_PL
-    jmp pt_between
-pt_try_g:
-    cmp byte ptr [esi], 0x67
-    jne pt_skip
-    cmp byte ptr [esi + 1], 0x3a
-    jne pt_skip
-    add esi, 2
-    cmp esi, edx
-    jae pt_done
-    mov edi, [ebp + 4]
-    lea edi, [edi + O_MODE]
-    mov ecx, edx
-    sub ecx, esi
-    cmp ecx, 31
-    jbe pt_mlim
-    mov ecx, 31
-pt_mlim:
-    call tok_copy
-    mov byte ptr [ebp - 8], 1
-    jmp pt_between
-pt_skip:
-    cmp esi, edx
-    jae pt_done
-    mov al, [esi]
-    test al, al
-    jz pt_done
-    inc esi
-    cmp al, 0x2c
-    jne pt_skip
-    jmp pt_tok
-pt_between:
-    cmp byte ptr [esi], 0
-    jz pt_done
-    cmp byte ptr [esi], 0x2c
-    je pt_comma
-pt_find:
-    cmp esi, edx
-    jae pt_done
-    mov al, [esi]
-    test al, al
-    jz pt_done
-    inc esi
-    cmp al, 0x2c
-    jne pt_find
-pt_comma:
-    cmp esi, edx
-    jae pt_done
-    inc esi
-    jmp pt_tok
-pt_done:
-    cmp byte ptr [ebp - 8], 0
-    jne pt_out
-    mov edi, [ebp + 4]
-    mov byte ptr [edi + O_MODE], 0
-pt_out:
-    mov esp, ebp
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
-    ret
-
-# edx = fake gameserveritem, edi = row. Writes g:mode,p:playlist into the
-# tag field so a restored row paints its mode. pure:0 is appended when the
-# saved mod bit is set, so the other page's copy paints mods enabled.
-# Preserves ebx, edx, edi, ebp.
-write_tags:
-    push ebx
-    push esi
-    push eax
-    lea eax, [edx + 0xec]
-    mov byte ptr [eax], 0
-    cmp byte ptr [edi + O_MODE], 0
-    jz wt_pl
-    mov byte ptr [eax], 0x67
-    mov byte ptr [eax + 1], 0x3a
-    add eax, 2
-    lea esi, [edi + O_MODE]
-    mov ecx, 31
-wt_m:
-    mov bl, [esi]
-    test bl, bl
-    jz wt_sep
-    mov [eax], bl
-    inc esi
-    inc eax
-    dec ecx
-    jnz wt_m
-wt_sep:
-    cmp byte ptr [edi + O_PL], 0
-    jz wt_z
-    mov byte ptr [eax], 0x2c
-    inc eax
-wt_pl:
-    cmp byte ptr [edi + O_PL], 0
-    jz wt_z
-    mov byte ptr [eax], 0x70
-    mov byte ptr [eax + 1], 0x3a
-    add eax, 2
-    lea esi, [edi + O_PL]
-    mov ecx, 63
-wt_p:
-    mov bl, [esi]
-    test bl, bl
-    jz wt_z
-    mov [eax], bl
-    inc esi
-    inc eax
-    dec ecx
-    jnz wt_p
-wt_z:
-    cmp byte ptr [edi + O_MOD], 0
-    jz wt_end
-    lea ecx, [edx + 0xec]
-    cmp eax, ecx
-    je wt_pure
-    mov byte ptr [eax], 0x2c
-    inc eax
-wt_pure:
-    lea_va esi, s_pure0
-wt_pc:
-    mov bl, [esi]
-    test bl, bl
-    jz wt_end
-    mov [eax], bl
-    inc esi
-    inc eax
-    jmp wt_pc
-wt_end:
-    mov byte ptr [eax], 0
-    pop eax
-    pop esi
-    pop ebx
-    ret
+    jz 1f
+    push ecx
+    push edi
+    call server_tags
+    add esp, 8
+1:  ret
 
 # edi = row. eax = child panel, or 0. Preserves ebx, esi, edi, ebp.
 # The child is the one on the current list. Index 0 is a real child.
@@ -226,74 +55,30 @@ rc_out:
 # Both pages reuse the same indexes, so the other page's slot does not match.
 # Preserves eax, ebx, esi, ebp, ecx.
 find_by_handle:
-    push esi
     push ecx
-    mov esi, eax
     mov ecx, [ebx + list - vars]
     test ecx, ecx
-    jz fh_no
+    jz 1f
     mov ecx, [ecx + 0x194]
-    test ecx, ecx
-    jz fh_no
-    xor edx, edx
-fh_loop:
-    cmp edx, [ebx + count - vars]
-    jge fh_no
-    imul edi, edx, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    cmp ecx, [edi + O_PANEL]
-    jne fh_slot2
-    cmp dword ptr [edi + O_HANDLE], esi
-    je fh_yes
-fh_slot2:
-    cmp ecx, [edi + O_PANEL2]
-    jne fh_next
-    cmp dword ptr [edi + O_HANDLE2], esi
-    je fh_yes
-fh_next:
-    inc edx
-    jmp fh_loop
-fh_no:
-    xor edi, edi
-fh_yes:
+1:  call find_on_panel
     pop ecx
-    pop esi
     ret
 
-# eax = child index, ecx = panel. edi = row or 0.
-# The panel is the list being sorted, which is not always vars.list.
-# Preserves eax, ebx, esi, ebp, ecx, edx.
+# eax = child index, ecx = panel. Return the owning row in edi.
 find_on_panel:
-    push esi
-    push ecx
     push edx
-    mov esi, eax
-    test ecx, ecx
-    jz fop_no
-    xor edx, edx
-fop_loop:
-    cmp edx, [ebx + count - vars]
-    jge fop_no
-    imul edi, edx, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    cmp ecx, [edi + O_PANEL]
-    jne fop_2
-    cmp dword ptr [edi + O_HANDLE], esi
-    je fop_yes
-fop_2:
-    cmp ecx, [edi + O_PANEL2]
-    jne fop_next
-    cmp dword ptr [edi + O_HANDLE2], esi
-    je fop_yes
-fop_next:
-    inc edx
-    jmp fop_loop
-fop_no:
-    xor edi, edi
-fop_yes:
-    pop edx
+    push ecx
+    push eax
+    push ecx
+    push dword ptr [ebx + count - vars]
+    lea edi, [ebx + tab - vars]
+    push edi
+    call widget_find
+    mov edi, eax
+    add esp, 12
+    pop eax
     pop ecx
-    pop esi
+    pop edx
     ret
 
 # ebx = vars. eax = the player-fail bit for the open page, or 0.
@@ -693,27 +478,18 @@ vp_out:
 # eax = entry. edi = the saved row that owns it, or 0. ebx = vars.
 # Preserves eax, ebx, ecx, edx, esi, ebp.
 find_by_entry:
-    push esi
+    push ecx
     push edx
-    test eax, eax
-    jz fbe_no
-    xor edx, edx
-fbe_loop:
-    cmp edx, [ebx + count - vars]
-    jge fbe_no
-    imul edi, edx, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    cmp eax, [edi + O_ENTRY]
-    je fbe_yes
-    cmp eax, [edi + O_ENTRY2]
-    je fbe_yes
-    inc edx
-    jmp fbe_loop
-fbe_no:
-    xor edi, edi
-fbe_yes:
+    push eax
+    push dword ptr [ebx + count - vars]
+    lea edi, [ebx + tab - vars]
+    push edi
+    call entry_find
+    mov edi, eax
+    add esp, 8
+    pop eax
     pop edx
-    pop esi
+    pop ecx
     ret
 
 # eax = child index, ecx = panel. eax = the server-row entry, or 0.

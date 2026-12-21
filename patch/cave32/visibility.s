@@ -882,65 +882,26 @@ item_show:
     sub esp, 112
     test ecx, ecx
     jz is_yes
-    lea edi, [ebp - 96]
-    call grab_mode
-    cmp byte ptr [ecx + 0xec], 0
+    lea eax, [ebp - 96]
+    push eax
+    lea eax, [ebp - 64]
+    push eax
+    push ecx
+    call server_peek
+    add esp, 12
+    test eax, eax
     jz is_missing
-    lea esi, [ecx + 0xec]
-    lea edx, [esi + 128]
-is_tok:
-    mov eax, esi
-    inc eax
-    cmp eax, edx
-    jae is_missing
-    cmp byte ptr [esi], 0
-    jz is_missing
-    cmp byte ptr [esi], 0x70
-    jne is_skip
-    cmp byte ptr [esi + 1], 0x3a
-    jne is_skip
-    add esi, 2
-    cmp esi, edx
-    jae is_missing
-    lea edi, [ebp - 64]
-    mov ecx, edx
-    sub ecx, esi
-    cmp ecx, 63
-    jbe is_plim
-    mov ecx, 63
-is_plim:
-    call tok_copy
-    cmp byte ptr [ebp - 64], 0
-    jz is_skip
     lea ecx, [ebp - 64]
     lea edx, [ebp - 96]
     call match_show
     jmp is_out
-is_skip:
-    cmp esi, edx
-    jae is_missing
-    mov al, [esi]
-    test al, al
-    jz is_missing
-    inc esi
-    cmp al, 0x2c
-    jne is_skip
-    jmp is_tok
 is_missing:
-    xor ecx, ecx
-is_scan:
-    cmp ecx, [ebx + count - vars]
-    jge is_yes
-    imul eax, ecx, ESIZE
-    test dword ptr [ebx + eax + tab - vars + O_FLAGS], F_PL
-    jnz is_no
-    inc ecx
-    jmp is_scan
+    call pool_has_playlist
+    xor eax, 1
+    jmp is_out
 is_yes:
     mov eax, 1
     jmp is_out
-is_no:
-    xor eax, eax
 is_out:
     mov esp, ebp
     pop ebp

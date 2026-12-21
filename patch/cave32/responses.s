@@ -49,41 +49,11 @@ note_item:
     call claim_row
     test edi, edi
     jz ni_out
-    mov ax, [esi]
-    mov [edi + O_CPORT], ax
-    mov ax, [esi + 2]
-    mov [edi + O_QPORT], ax
-    mov eax, [esi + 4]
-    mov [edi + O_IP], eax
-    mov eax, [esi + 8]
-    mov [edi + O_PING], eax
-    mov eax, [esi + 0x94]
-    mov [edi + O_PLAYERS], eax
-    mov eax, [esi + 0x98]
-    mov [edi + O_MAXP], eax
-    mov eax, [esi + 0x9c]
-    mov [edi + O_BOTS], eax
-    mov al, [esi + 0xa0]
-    mov [edi + O_PASS], al
+    push 0
     push esi
     push edi
-    lea esi, [esi + 0xac]
-    lea edi, [edi + O_NAME]
-    mov ecx, 64
-    call copy_cap
-    pop edi
-    pop esi
-    push esi
-    push edi
-    lea esi, [esi + 0x2e]
-    lea edi, [edi + O_MAP]
-    mov ecx, 32
-    call copy_cap
-    pop edi
-    pop esi
-    mov ecx, esi
-    call parse_tags
-    or dword ptr [edi + O_FLAGS], F_SEEN
+    call server_arrive
+    add esp, 12
 ni_out:
     pop ebp
     ret
@@ -102,53 +72,20 @@ tag_rejects:
     sub esp, 112
     test ecx, ecx
     jz tj_none
-    lea edi, [ebp - 96]
-    call grab_mode
-    cmp byte ptr [ecx + 0xec], 0
+    lea eax, [ebp - 96]
+    push eax
+    lea eax, [ebp - 64]
+    push eax
+    push ecx
+    call server_peek
+    add esp, 12
+    test eax, eax
     jz tj_none
-    lea esi, [ecx + 0xec]
-    lea edx, [esi + 128]
-tj_tok:
-    mov eax, esi
-    inc eax
-    cmp eax, edx
-    jae tj_none
-    cmp byte ptr [esi], 0
-    jz tj_none
-    cmp byte ptr [esi], 0x70
-    jne tj_skip
-    cmp byte ptr [esi + 1], 0x3a
-    jne tj_skip
-    add esi, 2
-    cmp esi, edx
-    jae tj_none
-    lea edi, [ebp - 64]
-    mov ecx, edx
-    sub ecx, esi
-    cmp ecx, 63
-    jbe tj_lim
-    mov ecx, 63
-tj_lim:
-    call tok_copy
-    cmp byte ptr [ebp - 64], 0
-    jz tj_skip
     lea ecx, [ebp - 64]
     lea edx, [ebp - 96]
     call match_show
-    test eax, eax
-    jnz tj_none
-    mov eax, 1
+    xor eax, 1
     jmp tj_out
-tj_skip:
-    cmp esi, edx
-    jae tj_none
-    mov al, [esi]
-    test al, al
-    jz tj_none
-    inc esi
-    cmp al, 0x2c
-    jne tj_skip
-    jmp tj_tok
 tj_none:
     xor eax, eax
 tj_out:
@@ -355,33 +292,10 @@ hook_sr:
     mov ecx, [ecx + 8]
     test ecx, ecx
     jz hs_vis
-    mov eax, [ecx + 8]
-    mov [edi + O_PING], eax
-    mov eax, [ecx + 0x94]
-    mov [edi + O_PLAYERS], eax
-    mov eax, [ecx + 0x98]
-    mov [edi + O_MAXP], eax
-    mov eax, [ecx + 0x9c]
-    mov [edi + O_BOTS], eax
-    mov al, [ecx + 0xa0]
-    mov [edi + O_PASS], al
     push ecx
     push edi
-    lea esi, [ecx + 0xac]
-    lea edi, [edi + O_NAME]
-    mov ecx, 64
-    call copy_cap
-    pop edi
-    pop ecx
-    push ecx
-    push edi
-    lea esi, [ecx + 0x2e]
-    lea edi, [edi + O_MAP]
-    mov ecx, 32
-    call copy_cap
-    pop edi
-    pop ecx
-    call parse_tags
+    call server_refresh
+    add esp, 8
     mov edx, [ebp + 12]
     call capture_om
 hs_vis:

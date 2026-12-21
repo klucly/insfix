@@ -4,12 +4,12 @@ The x86 files assemble together. Keep the physical layout in data.s stable. A sa
 
 | State | Owner | Rule |
 |---|---|---|
-| Server identity and rows | [rust/pool.rs](../rust/pool.rs), pool.s, responses.s, completion.s | Look up IP and query port together. F_SEEN tracks master coverage. Pool compaction invalidates queued indices. |
-| Page and widget slots | bindings.s | Use bind_get with the owning panel. Child zero is valid. Clear only that panel on invalidation. Forget both bindings on eviction without dereferencing stale handles. |
+| Server identity and rows | [rust/pool.rs](../rust/pool.rs), [server.rs](../rust/server.rs), pool.s, responses.s, completion.s | Look up IP and query port together. F_SEEN tracks master coverage. Pool compaction invalidates queued indices. |
+| Page and widget slots | [bindings.rs](../rust/bindings.rs) and bindings.s | Use bind_get with the owning panel. Child zero is valid. Clear only that panel on invalidation. Forget both bindings on eviction without dereferencing stale handles. |
 | Requests, pings and rules | scheduler.s and [rust/pool.rs](../rust/pool.rs) | Keep F_AWAIT separate from F_SEEN. Rebuild queued indices after compaction. Master completion preserves inflight, while ping completion recounts active entry handles. |
 | Visibility | visibility.s and rows.s | Snapshot playlist presence once per walk. Pass the decision to should_show. Only the page owning the active ping pass hides awaiting rows. |
 | Cache | cache.s and [rust/cache.rs](../rust/cache.rs) | Assembly owns file handles, header, trailer and record width. Rust maps each record to the [shared row layout](../browser_row.h). Restore row data without widget pointers. Skip saves of an empty pool. |
-| Home | [rust/home.rs](../rust/home.rs), home_requests.s and favorites.s | Match IP and connection port. Rust manages favorites, arrivals and refresh compaction. Assembly reads Steam items, restores snapshots and publishes the list. |
+| Home | [rust/home.rs](../rust/home.rs), [menu.rs](../rust/menu.rs), home_requests.s and favorites.s | Match IP and connection port. Rust manages favorites, arrivals and refresh compaction. Rust decodes items, prepares filters, parses local commands and formats list rows. Assembly calls Steam, restores snapshots and writes files. |
 
 The master guard in_list stays at vars + 11. Only prepare, response, completion and the first post-reply hide pass change it. Run [browser replay](../replay/README.md) after changes to any of these boundaries.
 

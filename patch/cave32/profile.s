@@ -195,53 +195,22 @@ hm_out:
     pop ebx
     ret
 
-# esi = text, edi = literal. eax = 1 when the text is exactly the literal.
-# Preserves ebx, esi, edi, ebp.
-filt_exact:
-    push esi
-    call url_prefix
-    test eax, eax
-    jz fe_no
-    cmp byte ptr [esi], 0
-    jne fe_no
-    mov eax, 1
-    jmp fe_out
-fe_no:
-    xor eax, eax
-fe_out:
-    pop esi
-    ret
-
-# esi = remainder after filt://. Writes insurgency/html/menu_filter.js when
-# the remainder is exactly coop, pvp, or both. Preserves ebx, esi, edi, ebp.
+# eax = validated mode command (8 coop, 9 pvp, 10 both).
 filt_apply:
     push ebx
     push esi
     push edi
     push ebp
-    push esi
+    mov esi, eax
     call base
     mov ebx, eax
-    pop esi
-    lea_va edi, s_fcoop
-    call filt_exact
-    test eax, eax
-    jz zf_pvp
-    lea_va eax, s_filt_js_coop
-    jmp zf_write
-zf_pvp:
-    lea_va edi, s_fpvp
-    call filt_exact
-    test eax, eax
-    jz zf_both
-    lea_va eax, s_filt_js_pvp
-    jmp zf_write
-zf_both:
-    lea_va edi, s_fboth
-    call filt_exact
-    test eax, eax
-    jz zf_done
-    lea_va eax, s_filt_js_both
+    lea eax, [ebx + s_filt_js_coop - vars]
+    cmp esi, 8
+    je zf_write
+    lea eax, [ebx + s_filt_js_pvp - vars]
+    cmp esi, 9
+    je zf_write
+    lea eax, [ebx + s_filt_js_both - vars]
 zf_write:
     push eax
     lea esi, [ebx + s_filtjs - vars]

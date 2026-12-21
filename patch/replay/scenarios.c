@@ -206,6 +206,7 @@ static void numeric_filters(void) {
 }
 
 extern void home_tests(const char *);
+extern void runtime_tests(void);
 extern void table_tests(void);
 extern void mute_tests(void);
 extern void service_tests(void);
@@ -214,6 +215,7 @@ int main(int argc, char **argv) {
     setbuf(stdout, NULL);
     if (argc != 2) return 2;
     if (!strncmp(argv[1], "home-", 5)) { home_tests(argv[1] + 5); return 0; }
+    if (!strcmp(argv[1], "runtime")) { runtime_tests(); return 0; }
     if (!strcmp(argv[1], "tables")) { table_tests(); return 0; }
     if (!strcmp(argv[1], "mute")) { mute_tests(); return 0; }
     if (!strcmp(argv[1], "services")) { service_tests(); return 0; }

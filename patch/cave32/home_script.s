@@ -47,197 +47,21 @@ jp_out:
     pop esi
     ret
 
-# eax = unsigned value. Appends decimal digits at edi. Preserves ecx.
-js_utoa:
-    push ebx
-    push ecx
-    push edx
-    push esi
-    sub esp, 16
-    lea ebx, [esp + 15]
-    mov byte ptr [ebx], 0
-    mov ecx, 10
-ju_div:
-    xor edx, edx
-    div ecx
-    add dl, 0x30
-    dec ebx
-    mov [ebx], dl
-    test eax, eax
-    jnz ju_div
-ju_copy:
-    mov al, [ebx]
-    test al, al
-    jz ju_done
-    mov [edi], al
-    inc edi
-    inc ebx
-    jmp ju_copy
-ju_done:
-    add esp, 16
-    pop esi
-    pop edx
-    pop ecx
-    pop ebx
-    ret
-
-# esi = source. Appends a JS string body at edi. eax = 0 when the line
-# would pass the end of linebuf. Skips bytes below 0x20. Preserves esi.
-js_esc:
-    push esi
-je_loop:
-    lea edx, [ebx + linebuf + 560 - vars]
-    cmp edi, edx
-    jae je_clip
-    mov al, [esi]
-    test al, al
-    jz je_ok
-    inc esi
-    cmp al, 0x20
-    jb je_loop
-    cmp al, 0x22
-    je je_quote
-    cmp al, 0x5c
-    je je_quote
-    mov [edi], al
-    inc edi
-    jmp je_loop
-je_quote:
-    mov byte ptr [edi], 0x5c
-    inc edi
-    mov [edi], al
-    inc edi
-    jmp je_loop
-je_ok:
-    mov eax, 1
-    pop esi
-    ret
-je_clip:
-    xor eax, eax
-    pop esi
-    ret
-
-# edi = memory row, ebp = handle. Writes one line, or nothing.
-# Preserves ebx, esi, edi, ebp.
+# edi = row, ebp = file. Rust filters and formats a single complete line.
 js_row:
     push esi
-    push edi
-    push ebp
-    cmp dword ptr [edi + O_IP], 0
-    je jr_out
-    cmp word ptr [edi + O_CPORT], 0
-    je jr_out
-    cmp dword ptr [edi + O_PLAYERS], 0
-    jg jr_emit
-    mov esi, edi
-    call row_fav
-    test eax, eax
-    jz jr_out
-    mov edi, esi
-jr_emit:
-    mov esi, edi
-    lea edi, [ebx + linebuf - vars]
-    mov byte ptr [edi], 0x5b
-    inc edi
-    mov byte ptr [edi], 0x22
-    inc edi
-    mov ecx, [esi + O_IP]
-    mov eax, ecx
-    shr eax, 24
-    call js_utoa
-    mov byte ptr [edi], 0x2e
-    inc edi
-    mov eax, ecx
-    shr eax, 16
-    and eax, 0xff
-    call js_utoa
-    mov byte ptr [edi], 0x2e
-    inc edi
-    mov eax, ecx
-    shr eax, 8
-    and eax, 0xff
-    call js_utoa
-    mov byte ptr [edi], 0x2e
-    inc edi
-    mov eax, ecx
-    and eax, 0xff
-    call js_utoa
-    mov byte ptr [edi], 0x22
-    inc edi
-    mov byte ptr [edi], 0x2c
-    inc edi
-    movzx eax, word ptr [esi + O_CPORT]
-    call js_utoa
-    mov byte ptr [edi], 0x2c
-    inc edi
-    mov eax, [esi + O_PLAYERS]
-    call js_utoa
-    mov byte ptr [edi], 0x2c
-    inc edi
-    mov eax, [esi + O_MAXP]
-    call js_utoa
-    mov byte ptr [edi], 0x2c
-    inc edi
-    mov eax, [esi + O_PING]
-    call js_utoa
-    mov byte ptr [edi], 0x2c
-    inc edi
-    movzx eax, byte ptr [esi + O_MOD]
-    and eax, 1
-    call js_utoa
-    mov byte ptr [edi], 0x2c
-    inc edi
-    mov byte ptr [edi], 0x22
-    inc edi
-    push esi
-    add esi, O_NAME
-    call js_esc
-    pop esi
-    test eax, eax
-    jz jr_out
-    mov byte ptr [edi], 0x22
-    inc edi
-    mov byte ptr [edi], 0x2c
-    inc edi
-    mov byte ptr [edi], 0x22
-    inc edi
-    push esi
-    add esi, O_MAP
-    call js_esc
-    pop esi
-    test eax, eax
-    jz jr_out
-    mov byte ptr [edi], 0x22
-    inc edi
-    mov byte ptr [edi], 0x2c
-    inc edi
-    mov byte ptr [edi], 0x22
-    inc edi
-    push esi
-    add esi, O_MODE
-    call js_esc
-    pop esi
-    test eax, eax
-    jz jr_out
-    mov byte ptr [edi], 0x22
-    inc edi
-    mov byte ptr [edi], 0x2c
-    inc edi
-    call row_fav
-    call js_utoa
-    mov byte ptr [edi], 0x5d
-    inc edi
-    mov byte ptr [edi], 0x2c
-    inc edi
-    mov byte ptr [edi], 10
-    inc edi
-    mov byte ptr [edi], 0
     lea esi, [ebx + linebuf - vars]
+    push esi
+    push dword ptr [ebx + fcount - vars]
+    lea eax, [ebx + ftab - vars]
+    push eax
+    push edi
+    call menu_line
+    add esp, 16
+    test eax, eax
+    jz 1f
     call js_puts
-jr_out:
-    pop ebp
-    pop edi
-    pop esi
+1:  pop esi
     ret
 
 # ebx = vars. Rewrites menu_servers.js from the live table.
@@ -282,44 +106,12 @@ jft_out:
 
 # esi = one SBX2 disk record. Fills rowtmp. Preserves esi, edi, ebp.
 disk_to_row:
+    push 224
     push esi
-    push edi
-    push ebp
-    mov ebp, esi
-    lea edi, [ebx + rowtmp - vars]
-    xor eax, eax
-dtr_z:
-    mov byte ptr [edi + eax], 0
-    inc eax
-    cmp eax, ESIZE
-    jb dtr_z
-    mov eax, [ebp]
-    mov [edi + O_IP], eax
-    mov ax, [ebp + 4]
-    mov [edi + O_CPORT], ax
-    mov eax, [ebp + 8]
-    mov [edi + O_PING], eax
-    mov eax, [ebp + 12]
-    mov [edi + O_PLAYERS], eax
-    mov eax, [ebp + 16]
-    mov [edi + O_MAXP], eax
-    mov al, [ebp + 26]
-    mov [edi + O_MOD], al
-    lea esi, [ebp + 28]
-    lea edi, [ebx + rowtmp + O_NAME - vars]
-    mov ecx, 64
-    call copy_cap
-    lea esi, [ebp + 92]
-    lea edi, [ebx + rowtmp + O_MAP - vars]
-    mov ecx, 32
-    call copy_cap
-    lea esi, [ebp + 192]
-    lea edi, [ebx + rowtmp + O_MODE - vars]
-    mov ecx, 32
-    call copy_cap
-    pop ebp
-    pop edi
-    pop esi
+    lea eax, [ebx + rowtmp - vars]
+    push eax
+    call browser_decode
+    add esp, 12
     ret
 
 # ebx = vars. Reads the cache file and writes menu_servers.js.
