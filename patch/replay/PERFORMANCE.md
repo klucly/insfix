@@ -51,3 +51,28 @@ The median p95 increased by 0.012 ms (0.11%), below the 5% review threshold. Men
 | Elapsed ms for 100 cycles, five fresh pages | 8, 8, 10, 8, 8 | 5, 6, 6, 6, 5 |
 
 The median fell from 8 to 6 ms in Firefox 159. Timings are indicative because the samples are short. Only mutation counts are asserted. These samples exclude file reads, timer waits, game rendering and network activity. The game still polls four scripts at 500 ms intervals.
+
+## Proton check of the three-section client
+
+The new client from 7166cb9 (SHA-256 prefix `30fea813a616`) ran against the previous installed build (`ecdbab6ab99e`) in a disposable game copy. Both used the same Home page and Proton 9 prefix. WinHTTP was disabled for both builds to keep the updater offline. The comparison uses the menu settings and sampling method above.
+
+The first warmup started with all three InsFix menu resources removed from the copy. The new client restored `basemodpanel.res`, `options.res` and `gamesettings.res` byte for byte. A control warmup followed. Both warmups are excluded below. Each pair reversed the starting build from the preceding pair.
+
+| Build and pair | Menu ready (s) | Intervals | Median (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|
+| Control 1 | 4.699 | 556 | 8.358 | 10.974 |
+| New 1 | 4.315 | 596 | 8.287 | 11.166 |
+| New 2 | 4.079 | 592 | 8.262 | 11.057 |
+| Control 2 | 4.397 | 590 | 8.247 | 11.053 |
+| Control 3 | 4.633 | 584 | 8.296 | 11.212 |
+| New 3 | 4.251 | 594 | 8.383 | 10.924 |
+| New 4 | 4.331 | 589 | 8.323 | 11.603 |
+| Control 4 | 4.275 | 593 | 8.298 | 10.788 |
+| Control 5 | 4.161 | 590 | 8.357 | 11.269 |
+| New 5 | 4.335 | 583 | 8.242 | 10.741 |
+| Control median | 4.397 | 590 | 8.298 | 11.053 |
+| New median | 4.315 | 592 | 8.287 | 11.057 |
+
+All 12 processes mapped the intended file in the disposable copy and exited cleanly. At the relocated base of `0x75200000`, the new section starts showed read/execute for `.sbc`, read-only for `.sbr` and read/write for `.sbd`. The game window had focus at both ends of every sample.
+
+The median p95 rose by 0.004 ms (0.04%) against the paired control and by 3.96% against the original baseline. Pair 4 rose by 7.6%, then pair 5 fell by 4.7%. The increase above 5% did not repeat. The 82 ms median startup difference is smaller than the 150 ms polling interval. These results cover menu startup and idle rendering only. Multiplayer, voice and online updates remain outside this check.
