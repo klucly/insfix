@@ -10,45 +10,13 @@ build_path:
     push eax
     push 0
     call_iat IAT_MODNAME
-    test eax, eax
-    jz bp_fail
-    cmp eax, 290
-    jae bp_fail
-    lea edi, [ebx + pathbuf - vars]
-    xor ecx, ecx
-    xor edx, edx
-bp_scan:
-    cmp ecx, eax
-    jae bp_cut
-    cmp word ptr [edi + ecx * 2], 0x5c
-    jne bp_sl
-    mov edx, ecx
-bp_sl:
-    cmp word ptr [edi + ecx * 2], 0x2f
-    jne bp_nx
-    mov edx, ecx
-bp_nx:
-    inc ecx
-    jmp bp_scan
-bp_cut:
-    inc edx
-    lea edi, [edi + edx * 2]
-    mov ecx, 80
-bp_app:
-    mov ax, [esi]
-    mov [edi], ax
-    test ax, ax
-    jz bp_ok
-    add esi, 2
-    add edi, 2
-    dec ecx
-    jnz bp_app
-    mov word ptr [edi], 0
-bp_ok:
-    mov eax, 1
-    jmp bp_out
-bp_fail:
-    xor eax, eax
+    push 0
+    push esi
+    push eax
+    lea eax, [ebx + pathbuf - vars]
+    push eax
+    call module_path
+    add esp, 16
 bp_out:
     pop edi
     pop edx

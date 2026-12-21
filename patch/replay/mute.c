@@ -45,6 +45,12 @@ void mute_tests(void) {
     check(7, radio, 0, 0);
     check(7, "player\\voice\\response.wav", 0, 0);
     check(7, "player/footsteps/run.wav", 0, 1);
+    check(7, "Player/Voice/radio.wav", 0, 1);
+    char long_path[261];
+    memset(long_path, 'x', sizeof(long_path));
+    strcpy(long_path + 248, "player/voice");
+    check(7, long_path, 0, 1);
+    check(7, long_path + 1, 0, 0);
     check(7, "weapons/fire.wav", 0, 1);
     check(8, radio, 1, 1);
     check(0, radio, 1, 1);

@@ -22,13 +22,13 @@ The host seeds master arrival flags and initial widgets. The test exercises call
 
 ## Menu services and Home
 
-The services scenario uses simulated Win32 thread creation and a manually drained queue. It runs the menu hook, late profile transition and update gates without any network access.
+The services scenario uses simulated Win32 thread creation and a manually drained queue. It runs the menu hook, late profile transition and update gates without any network access. It checks that the four Steam totals replace only their fields in a real profile.
 
 With Node, Playwright and its Firefox runtime installed, run `node patch/replay/home.js`. Set FIREFOX to the executable path of a compatible Firefox runtime to override the default. With FIREFOX set, the script also works with just the playwright-core package on the Node module path. The test runs the real page with controlled script delivery and counts mutation records under the app, excluding transport script tags. Each cycle delivers all four polls synchronously. Elapsed time excludes disk access and the 500 ms waits.
 
 ## Scoreboard mute
 
-Run `python3 patch/test_browser.py BrowserReplay.test_mute` to exercise the production chat and sound hooks with a simulated voice object and block list. [The fixture](mute.c) counts calls through to the game before, during and after a mute. It checks both path separators, other players, server messages, footsteps, gunfire and unavailable voice state. This replay does not install the engine hook, render a scoreboard or play audio.
+Run `python3 patch/test_browser.py BrowserReplay.test_mute` to exercise the production chat and sound hooks with a simulated voice object and block list. [The fixture](mute.c) counts calls through to the game before, during and after a mute. It checks both path separators, case-sensitive matching, truncation at the end of the 260-byte name buffer, other players, server messages, footsteps, gunfire and unavailable voice state. This replay does not install the engine hook, render a scoreboard or play audio.
 
 [Table tests](tables.c) exercise the Play pool, rules queue and Home refresh through the assembly entry points. They pin the behavior at bad83d4, including distinct port keys, reuse at capacity, preservation of widget bindings, queue wraparound and saturation, compaction order and empty replies. Run `python3 patch/test_browser.py BrowserReplay.test_tables`.
 
@@ -40,4 +40,4 @@ Run `python3 patch/test_browser.py BrowserReplay.test_home` for [nine independen
 
 Run `python3 patch/test_browser.py BrowserReplay.test_home_cycles` to alternate 1,000 full, partial, cancelled, empty and refused refreshes in one process. The scenario changes Steam favorites, delivers late callbacks, checks prior ping restoration and verifies every accepted request is released. This tests state transitions with simulated replies. It does not measure real Steam timing or memory usage.
 
-Run `python3 patch/test_browser.py BrowserReplay.test_runtime` for the [32-bit runtime contracts](runtime.c). These cover URL commands, Steam filters with and without a version, rule values, Home output bytes, item restoration, first and repeated tags, both panel slots, refresh actions, pump reentry, sort and cache gates, and visible-list decisions.
+Run `python3 patch/test_browser.py BrowserReplay.test_runtime` for the [32-bit runtime contracts](runtime.c). These cover URL commands, Steam filters with and without a version, rule values, Home output bytes, item restoration, first and repeated tags, both panel slots, refresh actions, pump reentry, sort and cache gates, and visible-list decisions. The UI cases check command dispatch, version text truncation and UTF-16 cache and marker paths.

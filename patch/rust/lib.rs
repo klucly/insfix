@@ -11,6 +11,7 @@ mod menu;
 mod pool;
 mod scheduler;
 mod server;
+mod ui;
 mod update;
 
 use core::mem::{offset_of, size_of};
@@ -80,6 +81,11 @@ core::arch::global_asm!(
     aligned rules_ready, 1
     aligned take_sort, 1
     aligned save_due, 1
+    aligned voice_path, 2
+    aligned option_command, 1
+    aligned profile_totals, 5
+    aligned module_path, 4
+    aligned version_label, 2
     aligned browser_matches, 3
     aligned browser_humans, 2
     aligned browser_flag_rejects, 2

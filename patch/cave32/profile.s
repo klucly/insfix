@@ -37,16 +37,8 @@ profile_paint:
     cld
     rep stosd
     pop edi
-    # Descriptor index 2 is TotalKills. PvP is [obj+index*4+0x80].
-    mov eax, [ebx + 0x88]
-    mov [edi + 0x30], eax
-    mov eax, [ebx + 0x168]
-    mov [edi + 0x10], eax
-    # Index 9 is TotalCaptures. The objectives label is that count.
-    mov eax, [ebx + 0xa4]
-    mov [edi + 0x2c], eax
-    mov eax, [ebx + 0x184]
-    mov [edi + 0x0c], eax
+    mov eax, ebx
+    call profile_copy
     pop ebx
     mov byte ptr [esi + 0x1b0], 1
     jmp 0x10226c6c
@@ -55,14 +47,7 @@ menu_realrec:
     lea_va eax, STATS_OBJ
     cmp byte ptr [eax + 0x60], 0
     je menu_real_go
-    mov ecx, [eax + 0x88]
-    mov [edi + 0x30], ecx
-    mov ecx, [eax + 0x168]
-    mov [edi + 0x10], ecx
-    mov ecx, [eax + 0xa4]
-    mov [edi + 0x2c], ecx
-    mov ecx, [eax + 0x184]
-    mov [edi + 0x0c], ecx
+    call profile_copy
 menu_real_go:
     lea_va eax, menu_real
     mov byte ptr [eax], 1
@@ -134,33 +119,12 @@ hm_skip:
 # LblVersion. A full buffer keeps its existing text and a trailing NUL.
 .globl hook_version
 hook_version:
-    push esi
-    push edi
-    lea edi, [ebp - 0x60]
-    mov ecx, 63
-    xor eax, eax
-    cld
-    repne scasb
-    jne ver_placed
-    dec edi
-ver_placed:
-    lea eax, [ebp - 0x60 + 63]
-    sub eax, edi
-    jle ver_term
-    lea_va esi, s_patchver
-ver_copy:
-    mov dl, [esi]
-    test dl, dl
-    jz ver_term
-    mov [edi], dl
-    inc esi
-    inc edi
-    dec eax
-    jnz ver_copy
-ver_term:
-    mov byte ptr [edi], 0
-    pop edi
-    pop esi
+    lea_va eax, s_patchver
+    push eax
+    lea eax, [ebp - 0x60]
+    push eax
+    call version_label
+    add esp, 8
     lea_va ecx, 0x1075bd58
     mov ecx, [ecx]
     jmp 0x1020a683
@@ -233,4 +197,16 @@ zf_done:
     pop edi
     pop esi
     pop ebx
+    ret
+
+# Read Steam TotalKills and TotalCaptures for PvP and Coop.
+# eax = stats object, edi = destination summary.
+profile_copy:
+    push dword ptr [eax + 0x184]
+    push dword ptr [eax + 0xa4]
+    push dword ptr [eax + 0x168]
+    push dword ptr [eax + 0x88]
+    push edi
+    call profile_totals
+    add esp, 20
     ret

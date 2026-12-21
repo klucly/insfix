@@ -32,27 +32,17 @@ hook_gs_cmd:
     mov ebp, [esp + 20]
     test ebp, ebp
     jz hg_pass
-    lea_va eax, s_cmd_off
-    push eax
+    push ecx
     push ebp
-    call STRCMP
-    add esp, 8
-    test eax, eax
-    jz hg_off
-    lea_va eax, s_cmd_on
-    push eax
-    push ebp
-    call STRCMP
-    add esp, 8
-    test eax, eax
-    jz hg_on
-    lea_va eax, s_spam_cmd
-    push eax
-    push ebp
-    call STRCMP
-    add esp, 8
-    test eax, eax
-    jz hg_spam
+    call option_command
+    add esp, 4
+    pop ecx
+    cmp eax, 1
+    je hg_off
+    cmp eax, 2
+    je hg_on
+    cmp eax, 3
+    je hg_spam
 hg_pass:
     pop ebp
     pop edi
@@ -94,42 +84,16 @@ mark_read:
     push eax
     push 0
     call_iat IAT_MODNAME
+    push 1
+    lea_va edx, s_mark
+    push edx
+    push eax
+    lea eax, [ebp - 1040]
+    push eax
+    call module_path
+    add esp, 16
     test eax, eax
     jz mr_on
-    # 520 wchars, and the suffix is 31 including the null.
-    cmp eax, 489
-    jae mr_on
-    lea edi, [ebp - 1040]
-    xor ecx, ecx
-    xor edx, edx
-mr_scan:
-    cmp ecx, eax
-    jae mr_cut
-    cmp word ptr [edi + ecx * 2], 0x5c
-    jne mr_sl2
-    mov edx, ecx
-mr_sl2:
-    cmp word ptr [edi + ecx * 2], 0x2f
-    jne mr_nx
-    mov edx, ecx
-mr_nx:
-    inc ecx
-    jmp mr_scan
-mr_cut:
-    inc edx
-    lea edi, [edi + edx * 2]
-    lea_va esi, s_mark
-    mov ecx, 40
-mr_app:
-    mov ax, [esi]
-    mov [edi], ax
-    test ax, ax
-    jz mr_open
-    add esi, 2
-    add edi, 2
-    dec ecx
-    jnz mr_app
-    mov word ptr [edi], 0
 mr_open:
     push 0
     push 0x80
@@ -201,34 +165,17 @@ hook_opt:
     mov ebp, [esp + 20]
     test ebp, ebp
     jz ho_pass
-    lea_va eax, s_btn_ins
-    push eax
     push ebp
-    call STRCMP
-    add esp, 8
-    test eax, eax
-    jz ho_page
-    lea_va eax, s_spam_cmd
-    push eax
-    push ebp
-    call STRCMP
-    add esp, 8
-    test eax, eax
-    jz ho_spam
-    lea_va eax, s_cmd_off
-    push eax
-    push ebp
-    call STRCMP
-    add esp, 8
-    test eax, eax
-    jz ho_off
-    lea_va eax, s_cmd_on
-    push eax
-    push ebp
-    call STRCMP
-    add esp, 8
-    test eax, eax
-    jz ho_on
+    call option_command
+    add esp, 4
+    cmp eax, 4
+    je ho_page
+    cmp eax, 3
+    je ho_spam
+    cmp eax, 1
+    je ho_off
+    cmp eax, 2
+    je ho_on
     mov edx, 1
     call opt_page
     xor edx, edx

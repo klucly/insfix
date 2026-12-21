@@ -81,42 +81,16 @@ vm_named:
     jnz vm_use
     mov eax, esi
 vm_use:
-    mov edi, eax
-    mov edx, 0x100
-vm_scan:
-    mov al, byte ptr [edi]
-    test al, al
+    mov edx, 266
+    cmp eax, esi
+    jne 1f
+    mov edx, 260
+1:  push edx
+    push eax
+    call voice_path
+    add esp, 8
+    test eax, eax
     jz vm_popbuf
-    dec edx
-    jz vm_popbuf
-    cmp al, 0x70
-    jne vm_step
-    cmp byte ptr [edi + 1], 0x6c
-    jne vm_step
-    cmp byte ptr [edi + 2], 0x61
-    jne vm_step
-    cmp byte ptr [edi + 3], 0x79
-    jne vm_step
-    cmp byte ptr [edi + 4], 0x65
-    jne vm_step
-    cmp byte ptr [edi + 5], 0x72
-    jne vm_step
-    mov al, byte ptr [edi + 6]
-    cmp al, 0x2f
-    je vm_voice
-    cmp al, 0x5c
-    jne vm_step
-vm_voice:
-    cmp byte ptr [edi + 7], 0x76
-    jne vm_step
-    cmp byte ptr [edi + 8], 0x6f
-    jne vm_step
-    cmp byte ptr [edi + 9], 0x69
-    jne vm_step
-    cmp byte ptr [edi + 10], 0x63
-    jne vm_step
-    cmp byte ptr [edi + 11], 0x65
-    jne vm_step
     mov eax, dword ptr [ebx + 4]
     push eax
     call VOICE_OBJ
@@ -151,10 +125,6 @@ vm_play:
     mov ecx, 1
     lea_va eax, snd_cont
     jmp dword ptr [eax]
-vm_step:
-    inc edi
-    jmp vm_scan
-
 # edx = protection. esi = any address in the page. eax = 0, or -errno.
 # ebx is preserved. This is the Linux i386 mprotect syscall. Proton's
 # VirtualProtect enters NtProtectVirtualMemory, writes the engine header

@@ -165,7 +165,38 @@ static void scheduler(void) {
     list = refreshing = pass_list = NULL;
 }
 
+extern int option_command(const char *);
+extern void version_label(char *, const char *);
+extern int module_path(unsigned short *, unsigned, const unsigned short *, int);
+
+static void ui(void) {
+    assert(option_command("SpamOff") == 1 && option_command("SpamOn") == 2);
+    assert(option_command("SpamToggle") == 3 && option_command("BtnInsFix") == 4);
+    assert(!option_command("SpamOnx") && !option_command("spamoff"));
+    char label[65] = "Version";
+    version_label(label, " test");
+    assert(!strcmp(label, "Version test"));
+    memset(label, 'a', sizeof(label));
+    label[62] = 0;
+    version_label(label, "XY");
+    assert(label[62] == 'X' && !label[63] && label[64] == 'a');
+    label[63] = 'Z';
+    version_label(label, "XY");
+    assert(label[62] == 'X' && !label[63] && label[64] == 'a');
+
+    unsigned short path[520] = u"C:\\\u03b1/game.exe";
+    const unsigned short suffix[] = u"cfg\\x";
+    assert(module_path(path, 13, suffix, 0));
+    assert(!memcmp(path, u"C:\\\u03b1/cfg\\x", sizeof(u"C:\\\u03b1/cfg\\x")));
+    assert(module_path(path, 10, suffix, 1));
+    assert(!memcmp(path, u"C:\\\u03b1/cfg\\cfg\\x", sizeof(u"C:\\\u03b1/cfg\\cfg\\x")));
+    assert(!module_path(path, 0, suffix, 0));
+    assert(!module_path(path, 290, suffix, 0));
+    assert(!module_path(path, 489, suffix, 1));
+}
+
 void runtime_tests(void) {
+    ui();
     scheduler();
     commands();
     line();
