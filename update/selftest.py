@@ -6,6 +6,8 @@ the two enrolled Security Key credentials. This file checks both.
 """
 
 import hashlib
+import tempfile
+from unittest.mock import patch
 import json
 import shutil
 import struct
@@ -19,13 +21,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
 
 PATCH = common.ROOT / "patch"
-BIN = Path("/tmp/upd_test")
+WORK = None
+BIN = None
 SIGNERS = []
 
 
 def test_signers():
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    hw = {pk for pk, _cred in common.load_fido_keys()}
+    hw = {pk for pk, _cred in common.load_fido_keys()} if (common.KEYS / "fido-a").exists() else set()
     out = []
     for name in (b"A", b"B"):
         seed = hashlib.sha256(b"insfix-upd-test-seed-" + name).digest()
@@ -43,14 +46,9 @@ def sign_man(message, which=0, **kw):
     return common.sign_assertion_software(message, signer["seed"], signer["cred"], **kw)
 
 
-def run(cmd):
-    subprocess.run(cmd, check=True)
-
-
 def check_production_header():
-    sys.path.insert(0, str(common.UPDATE))
     import embed
-    expected = Path("/tmp/insfix-upd-expected.h")
+    expected = (WORK / "insfix-upd-expected.h")
     embed.write_key_header(expected, common.load_fido_keys())
     actual = (PATCH / "upd_embed.h").read_text()
     want = expected.read_text()
@@ -60,28 +58,10 @@ def check_production_header():
 
 
 def compile_test(signers):
-    subprocess.run([sys.executable, str(common.UPDATE / "embed.py")], check=True)
-    check_production_header()
-    inc = Path("/tmp/insfix-upd-inc")
-    inc.mkdir(parents=True, exist_ok=True)
-    sys.path.insert(0, str(common.UPDATE))
-    import embed
-    embed.write_key_header(inc / "upd_embed.h", [(s["pk"], s["cred"]) for s in signers])
-    cmd = [
-        "gcc", "-m32", "-O2", "-Wall", "-Wextra",
-        # upd.c includes "upd_embed.h" from its own directory first.
-        # -include supplies the test keys before that guard is set.
-        "-include", str(inc / "upd_embed.h"),
-        "-I", str(PATCH),
-        "-I", str(PATCH / "vendor"),
-        "-o", str(BIN),
-        str(PATCH / "upd_test.c"),
-        str(PATCH / "upd.c"),
-        str(PATCH / "sha256.c"),
-        str(PATCH / "blake2b.c"),
-        str(PATCH / "vendor" / "tweetnacl.c"),
-    ]
-    run(cmd)
+    from client_check import compile_client
+    if (common.KEYS / "fido-a").exists():
+        check_production_header()
+    compile_client(BIN, [(s["pk"], s["cred"]) for s in signers])
 
 
 def local(name, data, method=0, flag=0):
@@ -101,7 +81,7 @@ def finish(parts):
 
 
 def good_zip(dll, html):
-    buf = Path("/tmp/upd-good.zip")
+    buf = (WORK / "upd-good.zip")
     if buf.exists():
         buf.unlink()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
@@ -144,7 +124,7 @@ def write_case(www, manifest_label, version, zip_bytes, which=0, flip=None,
 
 
 def prepare(name):
-    root = Path("/tmp/upd-cases") / name
+    root = (WORK / "upd-cases") / name
     if root.exists():
         shutil.rmtree(root)
     game = root / "game"
@@ -213,12 +193,12 @@ def check_publish_plan():
     else:
         raise SystemExit("https loopback was accepted as a zip URL")
     try:
-        pipeline.read_changes("/tmp/does-not-exist-insfix-changes")
+        pipeline.read_changes(WORK / "does-not-exist-insfix-changes")
     except SystemExit:
         pass
     else:
         raise SystemExit("missing changelog was accepted")
-    notes = Path("/tmp/insfix-changes.txt")
+    notes = (WORK / "insfix-changes.txt")
     notes.write_text("  \n")
     try:
         pipeline.read_changes(notes)
@@ -302,9 +282,9 @@ def main():
     game, www = prepare("minisign")
     write_case(www, label, version + 1, blob)
     dest = release_dir(www)
-    (dest / "manifest.json.insig").write_bytes(
-        common.sign_bytes((dest / "manifest.json").read_bytes(), legacy=True, trusted="version:old")
-    )
+    with patch.object(common, "KEYS", WORK / "legacy"):
+        legacy = common.sign_bytes((dest / "manifest.json").read_bytes(), legacy=True, trusted="version:old")
+    (dest / "manifest.json.insig").write_bytes(legacy)
     check(game, www, "fail", -1, 0)
     if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
         raise SystemExit("a minisign file installed an update")
@@ -599,4 +579,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with tempfile.TemporaryDirectory(prefix="insfix-tests-") as tmp:
+        WORK = Path(tmp)
+        BIN = WORK / "upd_test"
+        main()

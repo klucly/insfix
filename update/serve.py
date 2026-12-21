@@ -8,7 +8,10 @@ The manifest signature is manifest.json.insig. A missing signature is
 not an install.
 """
 
+import re
 import socket
+from pathlib import Path
+from urllib.parse import urlsplit
 import sys
 import threading
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -18,7 +21,30 @@ import common
 DEV_ROOT = common.UPDATE / "dev"
 
 
+def asset_path(root, name):
+    # Resolve the active generation once per request. Previous versioned
+    # payloads remain available to clients that already fetched a manifest.
+    if re.fullmatch(r"[0-9]+\.zip", name):
+        package = root.parent / "generations" / "packages" / name
+        return package if package.exists() else root / name
+    if name in ("manifest.json", "news.json", "manifest.json.insig", "news.json.insig"):
+        link = root.parent / "current"
+        return (link.resolve(strict=True) if link.is_symlink() else root) / name
+    return None
+
+
 class Handler(SimpleHTTPRequestHandler):
+    def send_head(self):
+        path = asset_path(Path(self.directory), urlsplit(self.path).path.lstrip("/"))
+        if path is None or not path.is_file():
+            self.send_error(404)
+            return None
+        self.asset = path
+        return super().send_head()
+
+    def translate_path(self, path):
+        return str(self.asset)
+
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
@@ -49,8 +75,8 @@ def main():
         raise SystemExit("usage: python3 update/serve.py")
     root = DEV_ROOT
     port = 8767
-    if not (root / "manifest.json").exists():
-        raise SystemExit(f"{root}/manifest.json is missing; run update/publish.py dev")
+    if not asset_path(root, "manifest.json").exists():
+        raise SystemExit(f"{root}/manifest.json is missing; promote a signed release first")
     threading.Thread(target=beacon, daemon=True).start()
     httpd = ThreadingHTTPServer(("0.0.0.0", port), make_handler(root))
     print(f"serving {root} at http://0.0.0.0:{port}/manifest.json", flush=True)

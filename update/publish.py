@@ -1,20 +1,9 @@
 #!/usr/bin/env python3
-"""Write a signed manifest for one update source.
-
-    python3 update/publish.py dev        dev server
-    python3 update/publish.py github     files for a GitHub release
-    python3 update/publish.py dev --unsigned
-        Write the zip and manifest.json and do not sign. The client
-        installs only after manifest.json.insig is written separately.
-
-update/pipeline.py builds the client and then calls this. The zip ships
-insurgency/html/news_home.html unchanged. The menu resources are not
-members: a client that does not know those names rejects the whole zip.
-The new client writes them on startup. Announcement text is not written here.
-
-TEMPORARY TEST KEY. The signature uses update/keys/patch.key.
-"""
-
+"""Create deterministic, client-compatible release artifacts without serving them."""
+import io
+import json
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 import hashlib
 import re
 import struct
@@ -78,66 +67,108 @@ def _require_this_build(version, label, dll):
         )
 
 
-def target_dest(target):
-    if target == "dev":
-        return common.UPDATE / "dev", common.DEV_BASE
-    if target == "github":
-        return common.UPDATE / "github", common.GITHUB_RELEASE_BASE
-    raise SystemExit("usage: python3 update/publish.py dev|github")
-
-
-def publish_target(target, sign=True):
-    version, label = common.read_version()
-    if sign:
-        common.load_key()
-    dll = common.ROOT / "insurgency" / "bin" / "client.dll"
-    html = common.ROOT / "insurgency" / "html" / "news_home.html"
-    if not dll.exists() or not html.exists():
-        raise SystemExit("build the client and the page before publishing")
-    _require_this_build(version, label, dll)
-    out_dir, base = target_dest(target)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    zip_name = f"{version}.zip"
-    zip_url = f"{base}/{zip_name}"
-    if len(zip_url) >= 180:
-        raise SystemExit("zip URL does not fit in the client manifest")
-    zip_path = out_dir / zip_name
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
-        zf.write(dll, "bin/client.dll")
-        zf.write(html, "html/news_home.html")
-    blob = zip_path.read_bytes()
+def archive(dll, html):
+    if not dll or not 0 < len(html) <= 256 * 1024:
+        raise SystemExit("empty client or invalid HTML size")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in zip(REQUIRED, (dll, html)):
+            info = zipfile.ZipInfo(name.decode("ascii"), (1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            zf.writestr(info, data)
+    blob = buf.getvalue()
+    if len(blob) > 12 * 1024 * 1024:
+        raise SystemExit("update exceeds client ZIP limit")
     _check_stored(blob)
-    digest = hashlib.sha256(blob).hexdigest()
-    manifest = common.canonical_manifest(version, label, len(blob), digest, zip_url)
-    (out_dir / "manifest.json").write_bytes(manifest)
-    sig_path = out_dir / "manifest.json.minisig"
-    if sign:
-        sig = common.sign_bytes(manifest, legacy=True, trusted=f"version:{version}")
-        sig_path.write_bytes(sig)
-    elif sig_path.exists():
-        sig_path.unlink()
-    print(f"published version {version} ({label}) to {target}")
-    print(f"zip {zip_path} {len(blob)} bytes")
-    print(base + "/manifest.json")
-    return {
-        "version": version,
-        "label": label,
-        "out_dir": out_dir,
-        "zip_name": zip_name,
-        "zip_path": zip_path,
-    }
+    return blob
 
 
-def main():
-    args = sys.argv[1:]
-    sign = True
-    if "--unsigned" in args:
-        sign = False
-        args.remove("--unsigned")
-    if len(args) != 1:
-        raise SystemExit("usage: python3 update/publish.py dev|github [--unsigned]")
-    publish_target(args[0], sign=sign)
+def build_archive():
+    version, label = common.read_version()
+    game = common.ROOT / "insurgency"
+    dll = game / "bin/client.dll"
+    _require_this_build(version, label, dll)
+    return archive(dll.read_bytes(), (game / "html/news_home.html").read_bytes())
+
+
+def documents(targets, version, label, blob, news):
+    if not 0 < version <= 0xffffffff or not label.isascii():
+        raise SystemExit("version or label outside client format")
+    if common.canonical_news(json.loads(news)["posts"]) != news:
+        raise SystemExit("noncanonical news")
+    result = {"news.json": news}
+    bases = {"dev": common.DEV_BASE, "github": common.GITHUB_RELEASE_BASE}
+    for target in targets:
+        url = f"{bases[target]}/{version}.zip"
+        if len(url) >= 180:
+            raise SystemExit("update URL too long")
+        result[f"{target}/manifest.json"] = common.canonical_manifest(
+            version, label, len(blob), hashlib.sha256(blob).hexdigest(), url)
+    return result
+
+
+def verify(message, assertion, keys):
+    if len(assertion) != 153 or assertion[:4] != common.ASSERT_MAGIC:
+        raise SystemExit("invalid .insig format")
+    cred, auth, sig = assertion[4:52], assertion[52:89], assertion[89:]
+    key = next((pk for pk, identity in keys if identity == cred), None)
+    if key is None or auth[:32] != hashlib.sha256(common.RP_ID.encode()).digest():
+        raise SystemExit("unexpected credential or relying party")
+    if auth[32] & 0xe7 != 5:
+        raise SystemExit("invalid authenticator flags")
+    payload = auth + hashlib.sha256(common.client_data_json(message)).digest()
+    try:
+        Ed25519PublicKey.from_public_bytes(key).verify(sig, payload)
+    except InvalidSignature:
+        raise SystemExit("signature does not match staged document") from None
+
+
+def assets(target, version, blob, docs, signatures, keys):
+    result = {f"{version}.zip": blob}
+    for path in ("news.json", f"{target}/manifest.json"):
+        verify(docs[path], signatures[path], keys)
+        name = Path(path).name
+        result[name] = docs[path]
+        result[name + ".insig"] = signatures[path]
+    return result
+
+
+def inventory():
+    """Record the complete local installation, including manual components."""
+    version, label = common.read_version()
+    entries = {}
+    ledger = {}
+    for line in (common.ROOT / "SHA256SUMS.txt").read_text().splitlines():
+        if line.strip():
+            digest, name = line.split()
+            ledger[name] = digest
+    paths = {f"insurgency/{name.decode()}": "update" for name in REQUIRED}
+    paths.update({f"insurgency/{name.decode()}": "embedded" for name in OPTIONAL})
+    manual = (
+        "bin/engine.dll", "bin/datacache.dll", "bin/vaudio_celt.dll",
+        "insurgency/custom/menu_stats/resource/ui/gameui/lobby.res",
+        "insurgency/scripts/playlists/nwi/all_default_coop.playlist",
+        "insurgency/scripts/playlists/nwi/all_pvp.playlist",
+    )
+    paths.update({name: "manual" for name in manual})
+    client = common.ROOT / "insurgency/bin/client.dll"
+    _require_this_build(version, label, client)
+    client_bytes = client.read_bytes()
+    for name, channel in paths.items():
+        data = (common.ROOT / name).read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        if name.endswith(".dll") and ledger.get(name) != sha:
+            raise SystemExit(f"{name} differs from SHA256SUMS.txt")
+        if channel == "embedded" and data not in client_bytes:
+            raise SystemExit(f"rebuild client to embed {name}")
+        entries[name] = dict(delivery=channel, size=len(data), sha256=sha)
+    dest = common.UPDATE / "staging" / f"inventory-{version}.json"
+    dest.write_text(json.dumps(dict(version=version, label=label, files=entries),
+                               indent=2, sort_keys=True) + "\n")
+    print(f"Local installation inventory: {dest}")
+    return entries
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit("Use python3 update/pipeline.py dev or all CHANGES.txt to stage a release.")

@@ -1,0 +1,183 @@
+"""Offline producer-to-client and interrupted promotion tests."""
+import hashlib
+import os
+import tempfile
+import unittest
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import common
+import pipeline
+import publish
+import selftest
+import serve
+import sign_manifest
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="insfix-release-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.version, self.label = common.read_version()
+        self.blob = publish.archive(b"new client", b"updated HTML")
+        self.signers = selftest.test_signers()
+        self.keys = [(s["pk"], s["cred"]) for s in self.signers]
+        self.change(common, "UPDATE", self.root)
+        self.change(common, "NEWS_FILE", self.root / "news.json")
+        self.change(common, "load_fido_keys", lambda: self.keys)
+        self.change(pipeline, "build_client", lambda: None)
+        self.change(pipeline, "require_release_commit", lambda path: None)
+        self.change(pipeline, "_git", lambda *args: "a" * 40)
+        self.change(publish, "build_archive", lambda: self.blob)
+        self.change(sign_manifest, "sign", self.sign)
+        self.notes = self.root / "changes.txt"
+        self.notes.write_text("A test announcement")
+        pipeline.stage_root().mkdir()
+        self.calls = 0
+
+    def change(self, obj, name, replacement):
+        mocked = patch.object(obj, name, replacement)
+        mocked.start()
+        self.addCleanup(mocked.stop)
+
+    def sign(self, message, device):
+        key = self.signers[self.calls % 2]
+        self.calls += 1
+        return common.sign_assertion_software(message, key["seed"], key["cred"])
+
+    def test_contract(self):
+        pipeline.prepare("all", self.notes)
+        self.assertFalse((self.root / "current").exists())
+        with self.assertRaises(FileNotFoundError):
+            pipeline.verified()
+        pipeline.sign_stage("fake")
+        pipeline.sign_stage("fake")
+        self.assertEqual(self.calls, 3)
+        _, outputs = pipeline.verified()
+        dev, github = outputs["dev"], outputs["github"]
+        self.assertEqual(dev["news.json.insig"], github["news.json.insig"])
+        self.assertNotEqual(dev["manifest.json"], github["manifest.json"])
+        with self.assertRaises(SystemExit):
+            publish.verify(dev["manifest.json"], github["manifest.json.insig"], self.keys)
+        pipeline.promote_dev(dev)
+        for filename, expected in dev.items():
+            self.assertEqual(serve.asset_path(self.root / "dev", filename).read_bytes(), expected)
+        self.assertIsNone(serve.asset_path(self.root / "dev", "plan.json"))
+        path = pipeline.stage() / "news.json"
+        path.write_bytes(common.canonical_news([]))
+        with self.assertRaises(SystemExit):
+            pipeline.verified()
+        self.assertEqual(serve.asset_path(self.root / "dev", "news.json").read_bytes(), dev["news.json"])
+
+    def test_dev_interruption_and_version_reuse(self):
+        def generation(v, blob):
+            docs = publish.documents(["dev"], v, self.label, blob, common.canonical_news([]))
+            sigs = {k: self.sign(data, "fake") for k, data in docs.items()}
+            return publish.assets("dev", v, blob, docs, sigs, self.keys)
+        a = generation(1, self.blob)
+        b = generation(2, publish.archive(b"second", b"page"))
+        pipeline.promote_dev(a)
+        with self.assertRaises(SystemExit):
+            pipeline.promote_dev(generation(1, b["2.zip"]))
+        with patch.object(pipeline, "switch", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                pipeline.promote_dev(b)
+        def read(name):
+            return serve.asset_path(self.root / "dev", name).read_bytes()
+        self.assertEqual(read("manifest.json"), a["manifest.json"])
+        pipeline.promote_dev(b)
+        self.assertEqual(read("manifest.json"), b["manifest.json"])
+        self.assertEqual(read("1.zip"), a["1.zip"])
+        with self.assertRaises(SystemExit):
+            pipeline.promote_dev(a)
+
+    def test_server_switch(self):
+        root = self.root / "dev"
+        root.mkdir()
+        (root / "manifest.json").write_bytes(b"legacy")
+        (root / "42.zip").write_bytes(b"old")
+        server = serve.ThreadingHTTPServer(("127.0.0.1", 0), serve.make_handler(root))
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+
+        def fetch(name):
+            url = f"http://127.0.0.1:{server.server_port}/{name}"
+            with urllib.request.urlopen(url, timeout=3) as response:
+                return response.read()
+
+        self.assertEqual(fetch("manifest.json"), b"legacy")
+        (root / "manifest.json").write_bytes(b'{"version":42}')
+        pipeline.prepare("dev")
+        pipeline.sign_stage("fake")
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(fetch("manifest.json"), b'{"version":42}')
+        pipeline.promote()
+        self.assertEqual(fetch("manifest.json"), (pipeline.stage() / "dev/manifest.json").read_bytes())
+        self.assertEqual(fetch("42.zip"), b"old")
+        self.assertEqual(fetch(f"{self.version}.zip"), self.blob)
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            fetch("plan.json")
+        self.assertEqual(err.exception.code, 404)
+        err.exception.close()
+
+    def test_deterministic(self):
+        path = self.root / "file"
+        path.write_bytes(b"new client")
+        os.utime(path, (100000, 100000))
+        self.assertEqual(self.blob, publish.archive(path.read_bytes(), b"updated HTML"))
+
+    @patch.dict(os.environ, GH_TOKEN="dummy")
+    def test_github_resume(self):
+        state = {}
+        assets = []
+        info = dict(version=10, label="test", changes="line", commit="a" * 40)
+        files = {"news.json": b"news", "10.zip": self.blob}
+        interrupted = True
+
+        def api(method, url, token, payload=None, body=None, **kwargs):
+            nonlocal interrupted
+            path = urlsplit(url).path
+            if "matching-refs" in path:
+                return []
+            if path.endswith("/releases"):
+                if method == "GET":
+                    return [state] if state else []
+                self.assertTrue(payload["draft"])
+                state.update(payload, id=7)
+                return state
+            if path.endswith("/assets"):
+                if method == "GET":
+                    return assets
+                if assets and interrupted:
+                    interrupted = False
+                    raise OSError("dropped upload")
+                name = parse_qs(urlsplit(url).query)["name"][0]
+                assets.append(dict(name=name, state="uploaded", size=len(body),
+                                   digest="sha256:" + hashlib.sha256(body).hexdigest()))
+                return {}
+            self.assertEqual(method, "PATCH")
+            self.assertEqual(len(assets), len(files))
+            state.update(payload)
+            return state
+
+        with self.assertRaises(OSError):
+            pipeline.upload_github(info, files, api)
+        self.assertTrue(state["draft"])
+        with self.assertRaises(SystemExit):
+            pipeline.upload_github(info, dict(files, **{"news.json": b"other"}), api)
+        pipeline.upload_github(info, files, api)
+        self.assertFalse(state["draft"])
+        pipeline.upload_github(info, files, api)
+        self.assertEqual(len(assets), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

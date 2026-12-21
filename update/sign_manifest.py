@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Sign update/dev/manifest.json with one enrolled Security Key.
-
-Plug in key A or key B. Run this in your own terminal. A star is printed
-for each PIN character. The PIN is not a command argument.
-
-    fido2-token -L
-    python3 update/sign_manifest.py /dev/hidrawN
-
-Writes update/dev/manifest.json.insig beside the manifest. Does not
-change the manifest. Sign again only after those bytes change.
-"""
-
+"""Request one enrolled hardware assertion for the staged release pipeline."""
 import base64
 import hashlib
 import os
@@ -22,8 +11,6 @@ from pathlib import Path
 
 import common
 
-MANIFEST = common.UPDATE / "dev" / "manifest.json"
-OUT = common.UPDATE / "dev" / "manifest.json.insig"
 # Group order L. A signature whose S is not below L is rejected by the client.
 _ORDER = bytes([
     0xED, 0xD3, 0xF5, 0x5C, 0x1A, 0x63, 0x12, 0x58,
@@ -169,17 +156,10 @@ def _assertion_lines(text):
     return lines
 
 
-def main():
-    if len(sys.argv) != 2:
-        sys.stderr.write("usage: python3 update/sign_manifest.py /dev/hidrawN\n")
-        subprocess.run(["fido2-token", "-L"])
-        raise SystemExit(1)
-    device = _device(sys.argv[1])
-    if not MANIFEST.is_file():
-        raise SystemExit(f"{MANIFEST} is missing")
-    message = MANIFEST.read_bytes()
+def sign(message, device):
+    device = _device(device)
     if not message.endswith(b"\n"):
-        raise SystemExit("manifest has no trailing newline; refuse to sign a partial file")
+        raise SystemExit("document has no trailing newline; refuse to sign a partial file")
     client_hash = hashlib.sha256(common.client_data_json(message)).digest()
     enrolled = _enrolled()
     with tempfile.TemporaryDirectory(prefix="insfix-assert-") as tmp:
@@ -211,11 +191,11 @@ def main():
                 if not err.endswith(b"\n"):
                     sys.stderr.buffer.write(b"\n")
         if proc.returncode != 0 or not result.is_file():
-            raise SystemExit("the key did not produce an assertion. manifest.json.insig was not written")
+            raise SystemExit("the key did not produce an assertion. no signature written")
         lines = _assertion_lines(result.read_text())
     got_hash = _b64decode(lines[0])
     if got_hash != client_hash or lines[1] != common.RP_ID:
-        raise SystemExit("the assertion is not for this manifest and relying party")
+        raise SystemExit("the assertion is not for this document and relying party")
     auth = _cbor_bstr(_b64decode(lines[2]))
     sig = _b64decode(lines[3])
     user = _b64decode(lines[4])
@@ -238,12 +218,13 @@ def main():
     blob = common.pack_assertion(match["cred"], auth, sig)
     if len(blob) != 153:
         raise SystemExit("packed assertion is not 153 bytes")
-    tmp_out = OUT.with_suffix(".insig.new")
-    tmp_out.write_bytes(blob)
-    tmp_out.replace(OUT)
-    print(f"wrote {OUT} with {match['label']}")
-    print("Leave the manifest bytes as they are. Start the game after this file is in place.")
+    print(f"Signed with {match['label']}")
+    return blob
 
 
 if __name__ == "__main__":
+    from pipeline import main
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: python3 update/sign_manifest.py /dev/hidrawN")
+    sys.argv.insert(1, "sign")
     main()

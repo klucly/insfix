@@ -25,3 +25,12 @@ patch/res_embed.h
 # Local notes. Not part of the project.
 stufftodoyet.txt
 patch-features.txt
+
+# Local release workspace and enrollment records
+update/staging/
+update/generations/
+update/current
+update/current.new
+update/keys/fido-a/
+update/keys/fido-b/
+insfix.zip
