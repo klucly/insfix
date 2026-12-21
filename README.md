@@ -50,6 +50,8 @@ Workshop and other mods are left alone. This does not replace their files. The r
 
 ## For review
 
+Run `python3 patch/test_browser.py -v` to replay synthetic browser events against the x86 assembly. See the [replay guide](patch/replay/README.md) for dependencies and coverage.
+
 [patch/cave32.s](patch/cave32.s) lists the client assembly files in link order. The files under [patch/cave32/](patch/cave32/) share labels and macros in one assembly unit. The builder generates the updater import stores from [upd_imports.inc](patch/upd_imports.inc), which also defines the Windows adapter’s pointer layout.
 
 To build all four x86 DLLs in isolation, run `python3 patch/build_all.py --models MODEL_DIRECTORY --out NEW_DIRECTORY`. Supply the original DLLs under `pristine/` in game layout or use `--pristine DIRECTORY`. The build needs the public enrollment metadata, 32-bit build tools and a model directory containing loose models or VPKs. The output includes DLLs, generated headers and build logs. Installation and release preparation are separate steps.
