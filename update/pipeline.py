@@ -25,21 +25,18 @@ def targets_for(mode):
     raise SystemExit("usage: python3 update/pipeline.py dev|all")
 
 
-def build_client():
-    original = common.ROOT / "pristine" / "insurgency" / "bin" / "client.dll"
-    if not original.exists():
-        raise SystemExit(f"pristine client is missing: {original}")
-    expected = "10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80"
-    if hashlib.sha256(original.read_bytes()).hexdigest() != expected:
-        raise SystemExit("unexpected pristine client, check the supported game build")
-    env = os.environ.copy()
-    env["SBX_ORIGINAL"] = str(original)
-    subprocess.run(
-        [sys.executable, str(common.ROOT / "patch" / "build.py")],
-        cwd=common.ROOT,
-        env=env,
-        check=True,
-    )
+def build_client(folder):
+    subprocess.run([sys.executable, "-B", str(common.ROOT / "patch/build_all.py"),
+                    "--client-only", "--out", str(folder)], cwd=common.ROOT, check=True)
+
+
+def release_archive(build=None):
+    if build is not None:
+        return publish.build_archive(build)
+    with tempfile.TemporaryDirectory(prefix="insfix-release-") as tmp:
+        folder = Path(tmp) / "build"
+        build_client(folder)
+        return publish.build_archive(folder)
 
 
 def _git(*args):
@@ -227,15 +224,14 @@ def stage():
     return stage_root() / "pending"
 
 
-def prepare(mode, changelog=None):
+def prepare(mode, changelog=None, build=None):
     targets = targets_for(mode)
     changes = read_changes(changelog) if mode == "all" else None
     if changes:
         require_release_commit(changelog)
     head = _git("rev-parse", "HEAD")
-    build_client()
     version, label = common.read_version()
-    blob = publish.build_archive()
+    blob = release_archive(build)
     news = (common.news_with_changes(label, changes) if changes else
             common.canonical_news(common.load_news()))
     docs = publish.documents(targets, version, label, blob, news)
@@ -390,17 +386,21 @@ def promote():
 
 def main():
     args = sys.argv[1:]
+    build = None
+    if len(args) >= 3 and args[-2] == "--build" and args[0] in ("dev", "all", "inventory"):
+        build = Path(args[-1]).resolve(strict=True)
+        args = args[:-2]
     stage_root().mkdir(exist_ok=True)
     with (stage_root() / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args and args[0] in ("sign", "verify", "promote") and not stage().is_dir():
             raise SystemExit("no pending release, prepare dev or all first")
         if args == ["inventory"]:
-            publish.inventory()
+            publish.inventory(build)
         elif args == ["dev"]:
-            prepare("dev")
+            prepare("dev", build=build)
         elif len(args) == 2 and args[0] == "all":
-            prepare("all", args[1])
+            prepare("all", args[1], build)
         elif len(args) == 2 and args[0] == "sign":
             sign_stage(args[1])
         elif args == ["verify"]:
@@ -408,7 +408,7 @@ def main():
         elif args == ["promote"]:
             promote()
         else:
-            raise SystemExit("usage: pipeline.py dev | all CHANGES.txt | sign DEVICE | verify | promote | inventory")
+            raise SystemExit("usage: pipeline.py dev [--build DIR] | all CHANGES.txt [--build DIR] | sign DEVICE | verify | promote | inventory [--build DIR]")
 
 
 if __name__ == "__main__":

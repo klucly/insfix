@@ -1,5 +1,6 @@
 """Offline producer-to-client and interrupted promotion tests."""
 import hashlib
+import json
 import os
 import tempfile
 import unittest
@@ -30,10 +31,10 @@ class ReleaseTest(unittest.TestCase):
         self.change(common, "UPDATE", self.root)
         self.change(common, "NEWS_FILE", self.root / "news.json")
         self.change(common, "load_fido_keys", lambda: self.keys)
-        self.change(pipeline, "build_client", lambda: None)
+        self.change(pipeline, "build_client", lambda folder: None)
         self.change(pipeline, "require_release_commit", lambda path: None)
         self.change(pipeline, "_git", lambda *args: "a" * 40)
-        self.change(publish, "build_archive", lambda: self.blob)
+        self.change(publish, "build_archive", lambda folder: self.blob)
         self.change(sign_manifest, "sign", self.sign)
         self.notes = self.root / "changes.txt"
         self.notes.write_text("A test announcement")
@@ -49,6 +50,41 @@ class ReleaseTest(unittest.TestCase):
         key = self.signers[self.calls % 2]
         self.calls += 1
         return common.sign_assertion_software(message, key["seed"], key["cred"])
+
+    def test_isolated_snapshot(self):
+        folder = self.root / "build"
+        generated = folder / "generated"
+        generated.mkdir(parents=True)
+        publish.embed.main(generated)
+        for name in (publish.HOME, *publish.RESOURCES):
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes((common.ROOT / name).read_bytes())
+        client = folder / publish.CLIENT
+        client.parent.mkdir(parents=True)
+        client.write_bytes((" insfix " + self.label).encode() + b"".join(
+            (folder / name).read_bytes() for name in publish.RESOURCES))
+        digest = hashlib.sha256(client.read_bytes()).hexdigest()
+        (folder / "SHA256SUMS.txt").write_text(f"{digest}  {publish.CLIENT}\n")
+        (folder / "BYTELOG.md").write_text("test")
+        hashes = {str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest()
+                  for p in folder.rglob("*") if p.is_file()}
+        receipt = dict(inputs=publish.fingerprint(), files=hashes)
+        (folder / "build.json").write_text(json.dumps(receipt))
+        self.assertEqual(publish.checked_build(folder)[publish.CLIENT], client.read_bytes())
+        with patch.object(publish, "fingerprint", return_value="changed"):
+            with self.assertRaisesRegex(SystemExit, "inputs changed"):
+                publish.checked_build(folder)
+        with patch.object(common, "load_fido_keys", return_value=self.keys[::-1]):
+            with self.assertRaisesRegex(SystemExit, "generated input differs"):
+                publish.checked_build(folder)
+        client.write_bytes(b"changed")
+        with self.assertRaisesRegex(SystemExit, "output changed"):
+            publish.checked_build(folder)
+
+    def test_reuse_skips_builder(self):
+        with patch.object(pipeline, "build_client", side_effect=AssertionError("unexpected rebuild")):
+            pipeline.prepare("dev", build=self.root)
+        self.assertEqual(pipeline.load_stage()[2], self.blob)
 
     def test_contract(self):
         pipeline.prepare("all", self.notes)

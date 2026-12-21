@@ -8,11 +8,16 @@ import hashlib
 import re
 import struct
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
+import embed
+
+sys.path.insert(0, str(common.ROOT))
+from patch.release_inputs import CLIENT, GENERATED, HOME, MANUAL, RESOURCES, fingerprint
 
 
 REQUIRED = [b"bin/client.dll", b"html/news_home.html"]
@@ -47,7 +52,7 @@ def _check_stored(blob):
         raise SystemExit(f"zip names are {names!r}")
 
 
-def _require_this_build(version, label, dll):
+def _require_this_build(version, label):
     header = (common.ROOT / "patch" / "upd_embed.h").read_text()
     inc = (common.ROOT / "patch" / "upd_label.inc").read_text()
     ver = re.search(r"(?m)^#define UPD_VERSION (\d+)\s*$", header)
@@ -59,11 +64,6 @@ def _require_this_build(version, label, dll):
     if '.asciz " insfix %s"' % label not in inc:
         raise SystemExit(
             "patch/upd_label.inc does not match update/VERSION. Rebuild before publishing."
-        )
-    if (" insfix " + label).encode() not in dll.read_bytes():
-        raise SystemExit(
-            "client.dll does not contain this version. "
-            "Rebuild it after changing update/VERSION, then publish."
         )
 
 
@@ -84,12 +84,48 @@ def archive(dll, html):
     return blob
 
 
-def build_archive():
-    version, label = common.read_version()
-    game = common.ROOT / "insurgency"
-    dll = game / "bin/client.dll"
-    _require_this_build(version, label, dll)
-    return archive(dll.read_bytes(), (game / "html/news_home.html").read_bytes())
+def check_payload(files):
+    ledger = {name: digest for digest, name in
+              (line.split() for line in files["SHA256SUMS.txt"].decode().splitlines() if line.strip())}
+    for name, data in files.items():
+        if name.endswith(".dll") and hashlib.sha256(data).hexdigest() != ledger.get(name):
+            raise SystemExit(f"{name} differs from build ledger")
+    if any(files[name] not in files[CLIENT] for name in RESOURCES):
+        raise SystemExit("embedded resources differ from build assets")
+    if (" insfix " + common.read_version()[1]).encode() not in files[CLIENT]:
+        raise SystemExit("client version label mismatch")
+
+
+def checked_build(folder, full=False):
+    """Check a trusted local snapshot. Package the same bytes we verify."""
+    receipt = json.loads((folder / "build.json").read_bytes())
+    if receipt["inputs"] != fingerprint():
+        raise SystemExit("build inputs changed, rebuild before staging")
+    names = [CLIENT, HOME, *RESOURCES, "SHA256SUMS.txt", "BYTELOG.md"]
+    names.extend("generated/" + name for name in GENERATED)
+    if full:
+        names.extend((*MANUAL, *OUTER))
+    files = {}
+    for name in names:
+        data = (folder / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != receipt["files"].get(name):
+            raise SystemExit(f"build output changed: {name}")
+        files[name] = data
+    with tempfile.TemporaryDirectory() as tmp:
+        embed.main(Path(tmp))
+        for name in GENERATED:
+            if (Path(tmp) / name).read_bytes() != files["generated/" + name]:
+                raise SystemExit(f"generated input differs from checkout: {name}")
+    for name in (HOME, *RESOURCES, *(MANUAL if full else ())):
+        if files[name] != (common.ROOT / name).read_bytes():
+            raise SystemExit(f"stale build asset: {name}")
+    check_payload(files)
+    return files
+
+
+def build_archive(folder):
+    files = checked_build(folder)
+    return archive(files[CLIENT], files[HOME])
 
 
 def documents(targets, version, label, blob, news):
@@ -134,35 +170,26 @@ def assets(target, version, blob, docs, signatures, keys):
     return result
 
 
-def inventory():
-    """Record the complete local installation, including manual components."""
+OUTER = ("bin/engine.dll", "bin/datacache.dll", "bin/vaudio_celt.dll")
+
+
+def inventory(folder=None):
+    """Record a full isolated build or the local checkout."""
     version, label = common.read_version()
     entries = {}
-    ledger = {}
-    for line in (common.ROOT / "SHA256SUMS.txt").read_text().splitlines():
-        if line.strip():
-            digest, name = line.split()
-            ledger[name] = digest
-    paths = {f"insurgency/{name.decode()}": "update" for name in REQUIRED}
-    paths.update({f"insurgency/{name.decode()}": "embedded" for name in OPTIONAL})
-    manual = (
-        "bin/engine.dll", "bin/datacache.dll", "bin/vaudio_celt.dll",
-        "insurgency/custom/menu_stats/resource/ui/gameui/lobby.res",
-        "insurgency/scripts/playlists/nwi/all_default_coop.playlist",
-        "insurgency/scripts/playlists/nwi/all_pvp.playlist",
-    )
-    paths.update({name: "manual" for name in manual})
-    client = common.ROOT / "insurgency/bin/client.dll"
-    _require_this_build(version, label, client)
-    client_bytes = client.read_bytes()
+    paths = {CLIENT: "update", HOME: "update"}
+    paths.update({name: "embedded" for name in RESOURCES})
+    paths.update({name: "manual" for name in (*OUTER, *MANUAL)})
+    if folder is not None:
+        files = checked_build(folder, full=True)
+    else:
+        files = {name: (common.ROOT / name).read_bytes() for name in paths}
+        _require_this_build(version, label)
+        files["SHA256SUMS.txt"] = (common.ROOT / "SHA256SUMS.txt").read_bytes()
+        check_payload(files)
     for name, channel in paths.items():
-        data = (common.ROOT / name).read_bytes()
-        sha = hashlib.sha256(data).hexdigest()
-        if name.endswith(".dll") and ledger.get(name) != sha:
-            raise SystemExit(f"{name} differs from SHA256SUMS.txt")
-        if channel == "embedded" and data not in client_bytes:
-            raise SystemExit(f"rebuild client to embed {name}")
-        entries[name] = dict(delivery=channel, size=len(data), sha256=sha)
+        data = files[name]
+        entries[name] = dict(delivery=channel, size=len(data), sha256=hashlib.sha256(data).hexdigest())
     dest = common.UPDATE / "staging" / f"inventory-{version}.json"
     dest.write_text(json.dumps(dict(version=version, label=label, files=entries),
                                indent=2, sort_keys=True) + "\n")
