@@ -18,9 +18,49 @@ import common
 import client_check
 import pipeline
 import publish
+import notices
 import selftest
 import serve
 import sign_manifest
+
+
+class PublicBuildTest(unittest.TestCase):
+    def test_public_build_without_enrollment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(common, "KEYS", root / "absent"):
+                publish.embed.main(root)
+                for name in ("upd_embed.h", "upd_label.inc"):
+                    self.assertEqual((root / name).read_bytes(), (common.ROOT / "patch" / name).read_bytes())
+                with self.assertRaisesRegex(SystemExit, "enrollment"):
+                    pipeline.prepare("dev")
+                self.assertFalse(common.KEYS.exists())
+
+    def test_release_requires_matching_enrollment(self):
+        keys = common.public_keys()
+        with patch.object(common, "enrollment_keys", return_value=keys[::-1]):
+            with self.assertRaisesRegex(SystemExit, "enrollment differs"):
+                pipeline.prepare("dev")
+        with patch.object(common, "enrollment_keys", return_value=keys):
+            self.assertEqual(common.load_fido_keys(), keys)
+
+    def test_public_header_validation(self):
+        keys = common.public_keys()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(common, "ROOT", Path(tmp)):
+            dest = common.ROOT / "patch/upd_embed.h"
+            for duplicate in ([keys[0], keys[0]], [keys[0], (keys[1][0], keys[0][1])]):
+                publish.embed.write_key_header(dest, duplicate)
+                with self.assertRaisesRegex(SystemExit, "distinct"):
+                    common.public_keys()
+            dest.write_text("missing arrays")
+            with self.assertRaisesRegex(SystemExit, "invalid public array"):
+                common.public_keys()
+
+    def test_notices_track_dependency_inputs(self):
+        self.assertIn(b"LICENSE-BoringSSL", notices.checked())
+        with patch.object(notices, "build_id", return_value="changed lockfile"):
+            with self.assertRaisesRegex(SystemExit, "dependencies changed"):
+                notices.checked()
 
 
 class ReleaseTest(unittest.TestCase):
@@ -34,6 +74,7 @@ class ReleaseTest(unittest.TestCase):
         self.payload = {name: data[:-5] + b"patch" for name, data in self.originals.items()}
         self.payload.update({name: name.encode() for name in publish.LOOSE})
         self.payload["LICENSE"] = self.notice
+        self.payload[notices.NAME] = notices.checked()
         self.helper = b"MZfixture"
         self.blob = publish.archive(self.payload, self.originals, self.helper)
         pristine = self.root / "pristine"
@@ -90,7 +131,7 @@ class ReleaseTest(unittest.TestCase):
         with patch.object(publish, "fingerprint", return_value="changed"):
             with self.assertRaisesRegex(SystemExit, "inputs changed"):
                 publish.checked_build(folder)
-        with patch.object(common, "load_fido_keys", return_value=self.keys[::-1]):
+        with patch.object(common, "public_keys", return_value=self.keys[::-1]):
             with self.assertRaisesRegex(SystemExit, "generated input differs"):
                 publish.checked_build(folder)
         client.write_bytes(b"changed")
@@ -175,6 +216,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.calls, 3)
         _, outputs = pipeline.verified()
         dev, github = outputs["dev"], outputs["github"]
+        self.assertEqual(dev[notices.NAME], notices.checked())
+        self.assertEqual(github[notices.NAME], dev[notices.NAME])
         self.assertEqual(dev["news.json.insig"], github["news.json.insig"])
         self.assertNotEqual(dev["manifest.json"], github["manifest.json"])
         with self.assertRaises(SystemExit):
@@ -242,6 +285,7 @@ class ReleaseTest(unittest.TestCase):
             fetch("42.zip")
         self.assertEqual(fetch("InsFix.exe"), self.helper)
         self.assertEqual(fetch(f"{self.version}.zip"), self.blob)
+        self.assertEqual(fetch(notices.NAME), notices.checked())
         with self.assertRaises(urllib.error.HTTPError) as err:
             fetch("plan.json")
         self.assertEqual(err.exception.code, 404)
@@ -257,11 +301,15 @@ class ReleaseTest(unittest.TestCase):
     def test_license_travels_with_update(self):
         with zipfile.ZipFile(io.BytesIO(self.blob)) as package:
             self.assertEqual(package.comment, self.notice)
+            self.assertEqual(package.read("LICENSE"), self.notice)
+            self.assertEqual(package.read(notices.NAME), notices.checked())
             self.assertEqual(package.namelist(), list(publish.MEMBERS))
             self.assertFalse(any(name.lower().endswith(".dll") for name in package.namelist()))
             for name in publish.DLLS:
                 self.assertNotIn(self.payload[name], self.blob)
                 self.assertNotIn(self.originals[name], self.blob)
+        with self.assertRaisesRegex(SystemExit, "third-party notices"):
+            publish.archive({**self.payload, notices.NAME: b"stale"}, self.originals, self.helper)
         for invalid in (b"", b"x" * 65536):
             with self.assertRaisesRegex(SystemExit, "LICENSE"):
                 publish.archive({**self.payload, "LICENSE": invalid}, self.originals, self.helper)

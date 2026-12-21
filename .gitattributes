@@ -1,0 +1,4 @@
+# Preserve the byte sequences used by builds and release signatures.
+* text=auto eol=lf
+*.res -text
+THIRD_PARTY_NOTICES.txt linguist-generated=true

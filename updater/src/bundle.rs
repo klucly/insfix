@@ -265,20 +265,24 @@ impl Envelope {
             layout::parse(&data)?
         };
         let start = usize::from(!legacy);
+        // Older receipts predate the separate notices member.
+        let notices = !legacy && zip.index_for_name("THIRD_PARTY_NOTICES.txt").is_some();
         ensure!(
-            zip.len() == start + paths.len() + 2,
+            zip.len() == start + paths.len() + 2 + usize::from(notices),
             "wrong package contents"
         );
         let mut files = BTreeMap::new();
         let mut end = self.offset;
-        for i in 0..zip.len() {
+        let count = zip.len();
+        for i in 0..count {
             let mut file = zip.by_index(i)?;
             let path = i.checked_sub(start).and_then(|n| paths.get(n));
             let expected = match path {
                 Some(name) => layout::member(name, legacy),
                 None if i == 0 => layout::INDEX.to_owned(),
-                None if i == start + paths.len() + 1 => "InsFix.exe".to_owned(),
-                None => "LICENSE".to_owned(),
+                None if i == start + paths.len() => "LICENSE".to_owned(),
+                None if i + 1 == count => "InsFix.exe".to_owned(),
+                None => "THIRD_PARTY_NOTICES.txt".to_owned(),
             };
             ensure!(
                 file.name_raw() == expected.as_bytes()

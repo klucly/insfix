@@ -1,8 +1,12 @@
 # InsFix release runbook
 
-Run commands from the checkout root. Version 44 introduces `InsFix.exe` and a new package format. Clients through version 43 need a one-time [manual migration](../README.md#install-insfix). Keep all original and rebuilt game DLLs private.
+Run commands from the checkout root. For a local build follow [Build from a fresh clone](../README.md#build-from-a-fresh-clone). Keep original and rebuilt game DLLs private. Clients through build 43 require [manual migration](../README.md#install-insfix).
 
 Build 47 introduces a signed inventory and automatic helper upgrades. Users of dev builds 44–46 need to replace `InsFix.exe` once, keep `.insfix` and run the new helper. Their existing receipts, backups and rollback journals are readable. The older in-game reader rejects archives over 12 MiB, so direct those users to the standalone installer for the transition.
+
+## Before making a repository public
+
+Review the history and branches that will become visible. Deleting a file from a branch tip leaves earlier copies in Git history. If that history contains private working notes, publish from a reviewed source snapshot into a clean repository. Check that the public default branch shows the current installer instructions. Confirm that the repository and latest-release URLs used by the client and helper will still resolve.
 
 ## Inspect release state
 
@@ -10,10 +14,16 @@ Run `python3 update/pipeline.py status` to see the checkout version and commit, 
 
 ## First use
 
-- Use the normal 32-bit client build environment, Python with cryptography, GCC with 32-bit libraries, Rust 1.92.0 with `rustup target add i586-unknown-linux-gnu`, and the enrolled public metadata. Install Cargo, `rustup target add i686-pc-windows-gnu` and the MinGW-w64 i686 GCC and binutils toolchain on PATH. Run `(cd updater && cargo fetch --locked)` once to cache the dependencies. Hardware signing uses fido2-token, fido2-assert and setsid. Keep enrollment records local.
-- Restart any old instance of `python3 update/serve.py` once to load the new handler. It requires a promoted patch release. Stop old servers that can still serve legacy DLL packages. Check the LAN address in common.py before preparation.
+- Use the normal 32-bit client build environment, Python with cryptography, GCC with 32-bit libraries, Rust 1.92.0 with `rustup target add i586-unknown-linux-gnu`, and the checked-in public header. Official releases also require the local records described below. Install Cargo, `rustup target add i686-pc-windows-gnu` and the MinGW-w64 i686 GCC and binutils toolchain on PATH. Run `(cd updater && cargo fetch --locked)` once to cache the dependencies. Hardware signing uses fido2-token, fido2-assert and setsid. Keep enrollment records local.
+- Restart any old instance of `python3 update/serve.py` once to load the new handler. It requires a promoted patch release. Stop old servers that can still serve legacy DLL packages. For a LAN release, export `INSFIX_DEV_HOST` as the machine's IPv4 address before preparation and use the same value during signing, verification, promotion and serving. The default is loopback for local tests. The server checks the signed package URL against that setting. Changing the signed URL requires a new signature.
 - Allocate a fresh integer and display label in update/VERSION for changed payloads. The deterministic ZIP format changes archive bytes relative to earlier releases, even for the same DLL. **Versions 45 and 46 already have signed local releases.** Reusing the same integer for identical ZIP bytes is supported when promoting dev to GitHub.
 - For GitHub, prepare a clean dev commit with the intended version and source changes, push it, and provide the user's final changelog. Use `GH_TOKEN` or `GITHUB_TOKEN` in the publishing environment with permission to publish releases. The pipeline no longer reads a plaintext credentials file. Private GitHub assets are unavailable to an anonymous game client.
+
+## Public verification and maintainer signing
+
+The normal build reads the two public keys and credential IDs in [upd_embed.h](../patch/upd_embed.h), regenerating the version and endpoints from source. The Rust helper reads that same header. No enrollment directories are required for local builds, offline tests or build comparisons.
+
+The release pipeline requires both enrolled public records in the ignored `update/keys/fido-a/` and `update/keys/fido-b/` directories. It checks them against the tracked keys before the official build, signing and verification. For an intentional key transition only, `python3 update/embed.py --from-enrollment` refreshes the tracked public header from those records. Review both entries and the transition plan before committing a change. Keep enrollment directories local. See [updater compatibility](#upgrade-the-updater).
 
 ## Build once and reuse
 
@@ -24,19 +34,19 @@ python3 patch/build_all.py --client-only --out /tmp/insfix-client
 python3 patch/build_all.py --models /path/to/game --out /tmp/insfix-full
 ```
 
-Both include the client, Home page, embedded resources, [LICENSE](../LICENSE), generated headers, logs and a local build.json receipt. The full build adds the three outer DLLs, playlists and lobby layout. Keep the folder private. It contains build metadata. The receipt detects accidental changes and assumes a trusted local build directory.
+Both include the client, Home page, embedded resources, [LICENSE](../LICENSE), [third-party notices](../THIRD_PARTY_NOTICES.txt), generated headers, logs and a local build.json receipt. The full build adds the three outer DLLs, playlists and lobby layout. Keep the folder private. It contains build metadata. The receipt detects accidental changes and assumes a trusted local build directory.
 
 ## Package format
 
 The producer checks the full build receipt and the original DLL hashes against the ledger. It builds the 32-bit Rust helper using the verified public key header and locked dependencies. `INSFIX_PRISTINE` selects the stock input directory during preparation, verification and promotion. Use the same inputs for each step.
 
-The six published files are `InsFix.exe`, `VERSION_NUMBER.zip`, `manifest.json`, `manifest.json.insig`, `news.json` and `news.json.insig`. The signed manifest covers the entire stored ZIP. The standalone `InsFix.exe` is copied byte for byte from that ZIP. Users must trust the initial download from the project’s release page. The updater checks the exact signed manifest, size and SHA-256 before reading the package or starting a successor.
+The seven published files are `InsFix.exe`, `VERSION_NUMBER.zip`, `THIRD_PARTY_NOTICES.txt`, `manifest.json`, `manifest.json.insig`, `news.json` and `news.json.insig`. The signed manifest covers the entire stored ZIP. The standalone `InsFix.exe` is copied byte for byte from that ZIP. Users must trust the initial download from the project’s release page. The updater checks the exact signed manifest, size and SHA-256 before reading the package or starting a successor.
 
 ### Change the managed files
 
 Edit [files.txt](files.txt), one lowercase game-root path per line. Add each loose asset to the checkout at that path. Delete its line to retire it. The full build copies the selected assets and fingerprints the list and inputs. The list is authoritative for package contents. Keep client dependencies such as Home and embedded menu resources in sync with the corresponding code.
 
-- The publisher writes `insfix.json` as the first member, containing `format` 2 and the ordered `files` array. A path ending in `.dll` maps to a stock-relative patch, for example `patches/bin/engine.ifd`. Other members use their listed names. The last two entries are `LICENSE` and `InsFix.exe`. No full game DLLs are shipped.
+- The publisher writes `insfix.json` as the first member, containing `format` 2 and the ordered `files` array. A path ending in `.dll` maps to a stock-relative patch, for example `patches/bin/engine.ifd`. Other members use their listed names. The last three entries are `LICENSE`, `THIRD_PARTY_NOTICES.txt` and `InsFix.exe`. No full game DLLs are shipped.
 - [Producer checks](../patch/release_inputs.py) and [installer checks](../updater/src/layout.rs) allow game assets under selected `insurgency/` directories. The inventory excludes `cfg`, arbitrary executables, links and Windows path aliases. Add a verified builder with pinned original hashes before introducing a new DLL. Keep [the legacy layout](../updater/legacy-paths.txt) unchanged for old receipts.
 - Updates journal the union of the previous and incoming paths. Newly managed files get backups before replacement. Retiring an unmodified file restores its original bytes or removes it if originally absent. Unexpected changes to a retired file stop installation. Files outside both inventories are left alone.
 - Current format limits are 4,096 paths of at most 200 ASCII characters, a 1 MiB inventory, a 32 MiB helper and a 32 MiB original or output DLL. The signed archive size is an unsigned 32-bit field. The helper streams large downloads and stages files on disk. Leave space for the incoming and previous releases, extracted files, originals and recovery journal. The Python publisher still assembles the ZIP in memory.
@@ -52,7 +62,17 @@ Preserve a path from existing clients when changing formats. Keep a signed manif
 
 ## Distribution notices
 
-Review distribution rights for the patches and loose assets separately from the InsFix license. Make the [account and installation warnings](../README.md) visible before download. Keep the complete license in both the ZIP comment and `LICENSE` and provide it with extracted binaries. A change to the license changes the package hash and requires a new version.
+Check the [asset inventory and open permission questions](../DISTRIBUTION.md) before publication. Keep the [installation warnings](../README.md) visible before download. The ZIP includes the complete BSD license in its comment and as a file. Both the ZIP and the standalone helper carry the project license and dependency notices. The helper prints them with `InsFix.exe --licenses`. The publisher verifies the embedded texts, compares the ZIP copies with the checkout and extracts a separate notices asset for both destinations. Changing the texts changes the package digest.
+
+After dependency or toolchain changes, use the release Rust toolchain with its rust-docs component, the locked Cargo cache and the runtime license file from the MinGW-w64 toolchain used to link the installer.
+
+```sh
+(cd updater && cargo fetch --locked)
+python3 update/notices.py --mingw /path/to/COPYING.MinGW-w64-runtime.txt --write
+python3 update/notices.py --mingw /path/to/COPYING.MinGW-w64-runtime.txt
+```
+
+The second command checks reproducibility. Review new or changed terms, copyright statements and additional notice files before committing the generated text. The publisher checks the Cargo.toml and Cargo.lock fingerprint. Toolchain notices and licensing decisions still need human review.
 
 ## Reuse a build
 
@@ -82,7 +102,7 @@ Use `python3 update/pipeline.py inventory --build /tmp/insfix-full` for an inven
 
 3. Run `python3 update/pipeline.py verify`. This checks exact bytes, credentials and signatures and links the production Rust updater and C verification routines with the staged version minus one to simulate an older compatible client. Each destination runs separately using local fake transport. Boot must remain idle with zero package downloads, verified news must appear and one click must queue the signed request. Small offers download once in-game. Large offers delegate the transfer to the helper and verification supplies the package locally. A native build of the Rust helper installs into a disposable copy, verifies, repairs and uninstalls. The harness never runs a game DLL.
 
-4. **Only when authorized to publish**, run `python3 update/pipeline.py promote`. The command rechecks the pending release. For all, it creates or resumes a GitHub draft pinned to the prepared commit, checks all six uploaded assets by digest and size, then publishes. Dev promotion switches update/current via a single symlink replacement. After successful all promotion, review and commit the revised update/news.json before the next release.
+4. **Only when authorized to publish**, run `python3 update/pipeline.py promote`. The command rechecks the pending release. For all, it creates or resumes a GitHub draft pinned to the prepared commit, checks all seven uploaded assets by digest and size, then publishes. Dev promotion switches update/current via a single symlink replacement. After successful all promotion, review and commit the revised update/news.json before the next release.
 
 5. Confirm the served version, announcement and restart using a test game. A client with access to a valid older LAN offer will still prefer it over GitHub. A running game may need a restart for the new DLL or custom resource directory.
 

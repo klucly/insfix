@@ -9,7 +9,13 @@ use anyhow::{Context, Result, bail, ensure};
 use bundle::{Envelope, REQUEST, Source};
 use std::{env, fs, path::PathBuf};
 
-const HELP: &str = "InsFix [install|update|verify|repair|rollback|uninstall] [--game DIR] [--bundle DIR]\nPlace InsFix.exe beside insurgency.exe. With no options, install or update from GitHub.";
+const LICENSES: &str = concat!(
+    include_str!("../../LICENSE"),
+    "\n",
+    include_str!("../../THIRD_PARTY_NOTICES.txt")
+);
+
+const HELP: &str = "InsFix [install|update|verify|repair|rollback|uninstall] [--game DIR] [--bundle DIR]\nInsFix --licenses\nPlace InsFix.exe beside insurgency.exe. With no options, install or update from GitHub.";
 
 fn run() -> Result<String> {
     let mut args = env::args_os().skip(1);
@@ -18,6 +24,7 @@ fn run() -> Result<String> {
     match action {
         #[cfg(windows)]
         "--handoff" => return windows::resume(args),
+        "--licenses" => return Ok(LICENSES.to_owned()),
         "-h" | "--help" => return Ok(HELP.to_owned()),
         "install" | "update" | "verify" | "repair" | "rollback" | "uninstall" => {}
         _ => bail!(HELP),

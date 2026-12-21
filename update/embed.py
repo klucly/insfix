@@ -62,17 +62,16 @@ static const unsigned char UPD_IDS[%d] = { %s };
     dest.write_text(text)
 
 
-def main(dest_dir):
+def main(dest_dir, *, enroll=False):
     version, label = common.read_version()
     dest = dest_dir / "upd_embed.h"
-    write_key_header(dest, common.load_fido_keys())
+    write_key_header(dest, common.enrollment_keys() if enroll else common.public_keys())
     write_resources(dest_dir / "res_embed.h")
     write_label(label, dest_dir)
     print(f"wrote {dest} version {version}")
 
 
 def write_resources(res_h):
-    # The running updater rejects a zip member it does not already know.
     # These three files are compiled into the client and written on startup.
     res_dir = common.ROOT / "insurgency" / "custom" / "insfix" / "resource" / "ui" / "gameui"
 
@@ -109,6 +108,10 @@ def write_label(label, dest_dir):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 2:
-        raise SystemExit("usage: embed.py [OUTPUT_DIRECTORY]")
-    main(Path(sys.argv[1]) if len(sys.argv) == 2 else common.ROOT / "patch")
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--from-enrollment", action="store_true",
+                        help="maintainer only, refresh the public header from both enrollment records")
+    parser.add_argument("directory", nargs="?", type=Path, default=common.ROOT / "patch")
+    args = parser.parse_args()
+    main(args.directory, enroll=args.from_enrollment)

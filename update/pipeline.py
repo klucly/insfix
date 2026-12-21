@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
 import publish
+import notices
 
 
 def targets_for(mode):
@@ -88,7 +89,7 @@ def require_release_commit(changes_path):
         ["git", "-C", str(common.ROOT), "status", "--porcelain"], text=True
     ).splitlines():
         path = line[3:]
-        if path in skip or (line.startswith("?? memory/")):
+        if path in skip:
             continue
         dirty.append(path)
     if dirty:
@@ -230,6 +231,7 @@ def prepare(mode, changelog=None, build=None):
     changes = read_changes(changelog) if mode == "all" else None
     if changes:
         require_release_commit(changelog)
+    credentials = key_set()
     head = _git("rev-parse", "HEAD")
     version, label = common.read_version()
     blob = release_archive(build)
@@ -237,7 +239,9 @@ def prepare(mode, changelog=None, build=None):
             common.canonical_news(common.load_news()))
     docs = publish.documents(targets, version, label, blob, news)
     check_dev({"manifest.json": docs["dev/manifest.json"], f"{version}.zip": blob})
-    info = dict(key_set=key_set(), mode=mode, version=version, label=label, commit=head, changes=changes,
+    if key_set() != credentials:
+        raise SystemExit("signing records changed during preparation")
+    info = dict(key_set=credentials, mode=mode, version=version, label=label, commit=head, changes=changes,
                 changelog=_ignore_path(changelog), source_news=source_news_hash())
     if changes:
         require_release_commit(changelog)
@@ -353,6 +357,8 @@ def promote_dev(files):
     version = json.loads(files["manifest.json"])["version"]
     if publish.check_archive(files[f"{version}.zip"]) != files["InsFix.exe"]:
         raise SystemExit("updater differs from the signed archive")
+    if files.get(notices.NAME) != notices.checked():
+        raise SystemExit("missing or outdated third-party notices")
     root = common.UPDATE / "generations"
     packages = root / "patches"
     packages.mkdir(parents=True, exist_ok=True)

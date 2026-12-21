@@ -1,9 +1,0 @@
-The client does not trust this pair.
-
-patch.key is the old unencrypted minisign seed. sign_bytes can still
-build a minisign file from it. The client rejects that file.
-Do not use it for a release, and do not copy it onto a server.
-
-The update credentials are the public keys in fido-a and fido-b.
-Those directories do not contain a private key. The private keys
-stay inside the two Security Keys.

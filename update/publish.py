@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
 import embed
+import notices
 import delta
 
 sys.path.insert(0, str(common.ROOT))
@@ -29,7 +30,7 @@ def member(name):
 
 
 def members(names):
-    return ("insfix.json", *map(member, names), "LICENSE", "InsFix.exe")
+    return ("insfix.json", *map(member, names), "LICENSE", notices.NAME, "InsFix.exe")
 
 
 MEMBERS = members(FILES)
@@ -49,7 +50,11 @@ def compile_helper(header, windows=True):
     env["CARGO_TARGET_DIR"] = str(directory)
     subprocess.run(cmd, cwd=UPDATER, env=env, check=True)
     if windows:
-        return directory / target / "release/insfix.exe"
+        exe = directory / target / "release/insfix.exe"
+        data = exe.read_bytes()
+        if notices.checked() not in data or (common.ROOT / "LICENSE").read_bytes() not in data:
+            raise SystemExit("standalone helper is missing its license or notices")
+        return exe
     return directory / "debug/insfix"
 
 
@@ -70,7 +75,7 @@ def check_archive(blob):
             raise SystemExit("unknown release format")
         validate_names(names)
         if tuple(zf.namelist()) != members(names):
-            raise SystemExit("expected only patches, game assets, license and updater")
+            raise SystemExit("expected only patches, game assets, license, notices and updater")
         for info in zf.infolist():
             if (info.compress_type != zipfile.ZIP_STORED or info.flag_bits or
                     not 0 < info.file_size <= len(blob) or info.compress_size != info.file_size):
@@ -86,7 +91,9 @@ def check_archive(blob):
                     raise SystemExit("missing or oversized Windows updater")
             elif data.startswith(b"MZ"):
                 raise SystemExit("unexpected executable in release assets")
-        if not zf.comment.strip() or zf.comment != zf.read("LICENSE"):
+        if zf.read(notices.NAME) != notices.checked():
+            raise SystemExit("third-party notices differ from this checkout")
+        if zf.comment != (common.ROOT / "LICENSE").read_bytes() or zf.comment != zf.read("LICENSE"):
             raise SystemExit("missing LICENSE")
         return zf.read("InsFix.exe")
 
@@ -116,7 +123,7 @@ def archive(files, originals, helper, names=FILES):
     for name in names:
         entries[member(name)] = (delta.encode(originals[name], files[name])
                                  if name.endswith(".dll") else files[name])
-    entries.update({"LICENSE": license_text, "InsFix.exe": helper})
+    entries.update({"LICENSE": license_text, notices.NAME: files[notices.NAME], "InsFix.exe": helper})
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.comment = license_text
@@ -221,6 +228,8 @@ def verify(message, assertion, keys):
 
 def assets(target, version, blob, docs, signatures, keys):
     result = {f"{version}.zip": blob, "InsFix.exe": check_archive(blob)}
+    with zipfile.ZipFile(io.BytesIO(blob)) as package:
+        result[notices.NAME] = package.read(notices.NAME)
     for path in ("news.json", f"{target}/manifest.json"):
         verify(docs[path], signatures[path], keys)
         name = Path(path).name

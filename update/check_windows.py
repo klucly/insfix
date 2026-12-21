@@ -70,6 +70,11 @@ def check(root, signers, pristine, expected):
     wine("insurgency.exe")
     if (game / "InsFix.exe").read_bytes() != successor:
         raise SystemExit("signed Windows helper upgrade failed")
+    licenses = subprocess.check_output(["wine", "InsFix.exe", "--licenses"], cwd=game, env=env,
+                                       timeout=90).replace(b"\r\n", b"\n")
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.txt"):
+        if expected[name] not in licenses:
+            raise SystemExit(f"standalone Windows helper omitted {name}")
     for name in publish.FILES:
         if (game / name).read_bytes() != expected[name]:
             raise SystemExit(f"Wine handoff failed for {name}")

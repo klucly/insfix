@@ -32,7 +32,7 @@ Use a licensed copy of Insurgency. The patch targets `insurgency.exe`. The 64-bi
 3. Get `InsFix.exe` from the [official release](https://github.com/klucly/insfix/releases/latest) and place it beside `insurgency.exe`. Run it and confirm the download. On Linux, run the Windows helper through Wine or Proton with access to the game folder.
 4. Wait for the installer to close, then launch the **32-bit** game through Steam. Leave `InsFix.exe` and the `.insfix` folder in place for updates and recovery.
 
-The current release contains patches for four DLLs and seven menu and playlist files. Each signed release lists its own files. InsFix rebuilds the DLLs locally using your originals. It checks the signed release and the original and resulting DLL hashes. If the game version is unsupported, stop and check compatibility. The installer saves the following files and records which ones were absent.
+The package contains patches for four DLLs and seven menu and playlist files. Each signed release lists its own files. InsFix rebuilds the DLLs locally using your originals. It checks the signed release and the original and resulting DLL hashes. If the game version is unsupported, stop and check compatibility. The installer saves the following files and records which ones were absent.
 
 | Paths relative to the game root | Files and purpose |
 | --- | --- |
@@ -65,11 +65,18 @@ Close the game and run these commands from the game folder in PowerShell. They w
 
 An interrupted installation is recovered the next time you run InsFix. Run `verify` before playing. Keep `.insfix` until you have verified the restoration and no longer need rollback. After uninstalling you can remove that folder and `InsFix.exe`. If the backup is lost, use Steam verification and restore any custom files from your own backup. Restoring files cannot reverse a ban.
 
-## Build and test
+## Build from a fresh clone
+
+Build on Linux with the [source tree](patch/) and your own supported game files. Ordinary builds use the public verification keys and credential IDs already in [upd_embed.h](patch/upd_embed.h). They need no enrollment directories or hardware keys. Only official release preparation and signing require the maintainer's enrollment records.
 
 The build uses Python 3 with `cryptography`, GNU binutils, GCC multilib and Rust with the `i586-unknown-linux-gnu` target. The tested Rust version is 1.92.0. Building the [standalone updater](updater/) also requires Cargo, the `i686-pc-windows-gnu` target and a 32-bit MinGW-w64 toolchain. Players using a built package need none of these tools.
 
-Supply original DLLs under `pristine/` in game layout and a directory containing the game’s models or VPKs. The client builder also needs the two public enrollment records read by [`load_fido_keys`](update/common.py). Those records are excluded from Git. A fresh clone can run the [offline browser tests](patch/replay/README.md) without them.
+Copy the original files into `pristine/` using the paths below, or pass `--pristine DIR` to the build driver. Check the four original hashes in [SHA256SUMS.txt](SHA256SUMS.txt). The model directory is the inner `insurgency/` folder containing the stock VPKs.
+
+    pristine/bin/engine.dll
+    pristine/bin/datacache.dll
+    pristine/bin/vaudio_celt.dll
+    pristine/insurgency/bin/client.dll
 
 ```sh
 rustup target add i586-unknown-linux-gnu i686-pc-windows-gnu
@@ -78,14 +85,16 @@ python3 -B -m unittest discover -s patch
 python3 -B patch/build_all.py --models /path/to/insurgency2/insurgency --out ./insfix-build
 ```
 
-Choose a new output directory. The build leaves the installed game alone. See the [Rust runtime guide](patch/rust/README.md), [native hooks and state layout](patch/cave32/README.md), [client byte log](BYTELOG.md), and [release and recovery guide](update/RELEASES.md).
+Use a new output directory. The build leaves the installed game alone. Compare the four DLL hashes in the output ledger with the checked-in ledger for this revision. For just the client and menu files, replace `--models DIR` with `--client-only`. Keep full build outputs private.
+
+The [offline tests](update/RELEASES.md#offline-checks) use disposable signers. They work without enrollment files. See the [Rust runtime guide](patch/rust/README.md), [native hooks and state layout](patch/cave32/README.md), [client byte log](BYTELOG.md), and [release and recovery guide](update/RELEASES.md).
 
 ## License and forks
 
-InsFix’s original code and documentation are available under the [BSD 3-Clause License](LICENSE). You can copy, modify, sell and redistribute them. You may choose different terms for your own additions.
+InsFix’s original code and documentation are available under the [BSD 3-Clause License](LICENSE). You can copy, modify and redistribute that original work under the license terms. Game content and third-party dependencies have separate terms.
 
 - **Source distributions** must retain the copyright notice, conditions and disclaimer. Keep `LICENSE` in your fork.
-- **Binary distributions** must reproduce the same text in accompanying documentation or materials. The update ZIP includes `LICENSE` as a file and in its comment. If you distribute extracted files, include the license again.
+- **Binary distributions** must reproduce the same text in accompanying documentation or materials. The update ZIP includes `LICENSE` as a file and in its comment. Include the license and [third-party notices](THIRD_PARTY_NOTICES.txt) when distributing extracted binaries. Run `InsFix.exe --licenses` to display both documents.
 - **Promotion** of a fork using the copyright holder’s or contributors’ names requires their prior written permission.
 
-The license covers only rights the InsFix authors can grant. It gives no permission to redistribute Insurgency or Valve binaries, assets, or other third-party material. Check [Section 2.G of the Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/#2), game-specific terms, and any permissions you have before distributing modified game files. The bundled [TweetNaCl source](patch/vendor/tweetnacl.c) carries its own public-domain notice.
+The [distribution review](DISTRIBUTION.md) identifies game-derived layouts and open permission questions. The mod distribution incorporates [New World Interactive’s supplemental agreement](https://store.steampowered.com/eula/447820_eula_0) by reference for the included game content. Its noncommercial mod grant excludes game software code. Check the [Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/) and any additional permissions before distributing game-related material.

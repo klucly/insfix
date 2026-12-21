@@ -9,7 +9,7 @@ HOME = "insurgency/html/news_home.html"
 GENERATED = ("upd_embed.h", "upd_label.inc", "res_embed.h")
 RESOURCES = tuple("insurgency/custom/insfix/resource/ui/gameui/" + name + ".res"
                   for name in ("basemodpanel", "options", "gamesettings"))
-BUILD_ASSETS = ("LICENSE", HOME, *RESOURCES)
+BUILD_ASSETS = ("LICENSE", "THIRD_PARTY_NOTICES.txt", HOME, *RESOURCES)
 OUTER = ("bin/engine.dll", "bin/datacache.dll", "bin/vaudio_celt.dll")
 ASSET_DIRS = ("custom", "html", "scripts", "resource", "materials", "models", "sound")
 ASSET_TYPES = {"res", "playlist", "html", "css", "js", "json", "txt", "png", "jpg",
@@ -50,7 +50,7 @@ MANUAL = tuple(n for n in LOOSE if n not in BUILD_ASSETS)
 def fingerprint(root=ROOT):
     """Bind local build inputs independently of Git or any generated headers."""
     files = [root / name for name in (*BUILD_ASSETS, *MANUAL, "update/files.txt", "update/VERSION",
-                                       "update/common.py", "update/embed.py")]
+                                       "patch/upd_embed.h", "update/common.py", "update/embed.py")]
     for path in (root / "patch").rglob("*"):
         if (path.suffix in {".s", ".inc", ".ld", ".rs", ".c", ".h", ".py"}
                 and path.name not in GENERATED and path.is_file()):

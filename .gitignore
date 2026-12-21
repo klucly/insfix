@@ -1,18 +1,16 @@
-# Temporary local signing key. The public half is patch.pub.
-update/keys/patch.key
+# Local enrollment records and retired signing artifacts
+/update/keys/
+/update/public/
+/memory/
+/AGENTS.md
+/CONTEXT.md
+/insfix-build/
 
-# Game files stay on disk for the local build and are not published.
-bin/datacache.dll
-bin/engine.dll
-bin/vaudio_celt.dll
-insurgency/bin/client.dll
-pristine/bin/datacache.dll
-pristine/bin/engine.dll
-pristine/bin/vaudio_celt.dll
-pristine/insurgency/bin/client.dll
-pristine/insurgency/bin/server.dll
-insurgency-2014-patch.zip
-update/public/*.zip
+# Keep all local game inputs and packaged binaries out of the source tree.
+/pristine/
+*.dll
+*.exe
+*.zip
 update/dev/
 update/github/
 
@@ -26,17 +24,13 @@ patch/res_embed.h
 stufftodoyet.txt
 patch-features.txt
 
-# Local release workspace and enrollment records
+# Local release workspace
 update/staging/
 update/generations/
 update/current
 update/current.new
-update/keys/fido-a/
-update/keys/fido-b/
-insfix.zip
 
 # Standalone Rust updater build outputs
 /updater/target/
 /.insfix/
-/InsFix.exe
 /insurgency/insfix-request.*

@@ -1,8 +1,7 @@
 """Manifest bytes and the FIDO assertion the client verifies.
 
-The client trusts the two enrolled FIDO credentials, not patch.key.
-patch.key is the old unencrypted minisign seed. sign_bytes still
-builds that old file. The client rejects it.
+Ordinary builds use the checked-in public header. Only maintainers need
+local enrollment records for official release preparation and signing.
 The client asks the dev server, then the GitHub release.
 Plain HTTP is only for the dev server.
 """
@@ -11,6 +10,8 @@ import base64
 import hashlib
 import json
 import os
+import re
+from ipaddress import IPv4Address
 from datetime import date
 from pathlib import Path
 
@@ -21,9 +22,9 @@ UPDATE = Path(__file__).resolve().parent
 KEYS = UPDATE / "keys"
 VERSION_FILE = UPDATE / "VERSION"
 
-# This machine on the LAN. DHCP can change it. The beacon and the
-# manifest URL both use this string, so a new address needs a new manifest.
-DEV_BASE = "http://127.0.0.1:8767"
+# Use the same address when preparing and serving a LAN release.
+DEV_HOST = str(IPv4Address(os.environ.get("INSFIX_DEV_HOST", "127.0.0.1")))
+DEV_BASE = f"http://{DEV_HOST}:8767"
 DEV_UDP = 8766
 GITHUB_RELEASE_BASE = "https://github.com/klucly/insfix/releases/latest/download"
 GITHUB_MANIFEST = GITHUB_RELEASE_BASE + "/manifest.json"
@@ -42,9 +43,6 @@ ASSERT_MAGIC = b"IFA1"
 GITHUB_REPO = "klucly/insfix"
 NEWS_FILE = UPDATE / "news.json"
 NEWS_CAP = 32768
-UNTRUSTED = "TEMPORARY TEST KEY. Replace before any real release."
-
-KEY_COMMENT = "untrusted comment: " + UNTRUSTED + "\n"
 
 
 def read_version():
@@ -63,60 +61,6 @@ def read_version():
     if len(label) > 48:
         raise SystemExit("update/VERSION label is longer than 48 characters")
     return version, label
-
-
-def _b64(data):
-    return base64.b64encode(data).decode("ascii")
-
-
-def _key_blob(seed, pk, keynum):
-    sig_alg = b"Ed"
-    sk = seed + pk
-    chk = hashlib.blake2b(sig_alg + keynum + sk, digest_size=32).digest()
-    blob = sig_alg + b"\0\0" + b"B2" + bytes(32) + bytes(8) + bytes(8) + keynum + sk + chk
-    if len(blob) != 158:
-        raise SystemExit(f"secret key blob is {len(blob)} bytes, expected 158")
-    return blob
-
-
-def ensure_keys():
-    KEYS.mkdir(parents=True, exist_ok=True)
-    sk_path = KEYS / "patch.key"
-    pk_path = KEYS / "patch.pub"
-    if sk_path.exists() and pk_path.exists():
-        return
-    if sk_path.exists() or pk_path.exists():
-        raise SystemExit("update/keys has only one of patch.key and patch.pub")
-    private = Ed25519PrivateKey.generate()
-    seed = private.private_bytes_raw()
-    pk = private.public_key().public_bytes_raw()
-    keynum = os.urandom(8)
-    blob = _key_blob(seed, pk, keynum)
-    kid = int.from_bytes(keynum, "little")
-    sk_path.write_text(KEY_COMMENT + _b64(blob) + "\n")
-    os.chmod(sk_path, 0o600)
-    pub = b"Ed" + keynum + pk
-    pk_path.write_text(
-        f"untrusted comment: minisign public key {kid:016X}\n" + _b64(pub) + "\n"
-    )
-
-
-def load_key():
-    ensure_keys()
-    sk_lines = (KEYS / "patch.key").read_text().splitlines()
-    pk_lines = (KEYS / "patch.pub").read_text().splitlines()
-    if len(sk_lines) < 2 or not sk_lines[0].startswith("untrusted comment: "):
-        raise SystemExit("patch.key is not a minisign secret key")
-    blob = base64.b64decode(sk_lines[1])
-    if len(blob) != 158 or blob[:2] != b"Ed" or blob[2:4] != b"\0\0" or blob[4:6] != b"B2":
-        raise SystemExit("patch.key is not the unencrypted test key this client expects")
-    keynum = blob[54:62]
-    sk = blob[62:126]
-    seed, pk = sk[:32], sk[32:]
-    pub = base64.b64decode(pk_lines[1])
-    if pub != b"Ed" + keynum + pk:
-        raise SystemExit("patch.pub does not match patch.key")
-    return seed, keynum, pk
 
 
 def manifest_url_ok(url):
@@ -149,11 +93,30 @@ def canonical_manifest(version, label, size, sha_hex, url):
     return text.encode("ascii")
 
 
-def load_fido_keys():
+def public_keys():
+    """The checked-in header is also the Windows helper's build input."""
+    text = (ROOT / "patch/upd_embed.h").read_text(encoding="ascii")
+
+    def array(name, width):
+        pattern = rf"^static const unsigned char {name}\[{2*width}\] = \{{ ([^}}]+) \}};$"
+        matches = re.findall(pattern, text, flags=re.MULTILINE)
+        if len(matches) != 1 or not re.fullmatch(r"0x[0-9a-f]{2}(, 0x[0-9a-f]{2})*", matches[0]):
+            raise SystemExit(f"invalid public array {name} in patch/upd_embed.h")
+        data = bytes(int(item, 16) for item in matches[0].split(", "))
+        if len(data) != 2 * width or data[:width] == data[width:]:
+            raise SystemExit(f"expected two distinct entries in {name}")
+        return data[:width], data[width:]
+
+    return list(zip(array("UPD_PKS", 32), array("UPD_IDS", CRED_LEN)))
+
+
+def enrollment_keys():
     """Public halves of the two enrolled credentials. No private key is read."""
     found = []
     for name, raw_name in (("fido-a", "key-a.raw"), ("fido-b", "key-b.raw")):
         folder = KEYS / name
+        if not all((folder / f).is_file() for f in (raw_name, "cred-id.b64", "rp-id")):
+            raise SystemExit(f"missing {name} enrollment for official release signing")
         pk = (folder / raw_name).read_bytes()
         cred_b64 = "".join((folder / "cred-id.b64").read_text().split())
         pad = (-len(cred_b64)) % 4
@@ -167,6 +130,13 @@ def load_fido_keys():
     if found[0][0] == found[1][0] or found[0][1] == found[1][1]:
         raise SystemExit("the two update credentials are not distinct")
     return found
+
+
+def load_fido_keys():
+    keys = enrollment_keys()
+    if keys != public_keys():
+        raise SystemExit("enrollment differs from the public keys in patch/upd_embed.h")
+    return keys
 
 
 def b64url(data):
@@ -215,32 +185,6 @@ def sign_assertion_software(message, seed, cred_id, counter=1, flags=0x05, rp_ha
     if len(sig) != 64:
         raise SystemExit("ed25519 signature is not 64 bytes")
     return pack_assertion(cred_id, auth, sig)
-
-
-def sign_bytes(message, legacy, trusted):
-    """Minisign signature file. legacy=True is alg Ed over the raw bytes.
-    legacy=False is alg ED over the BLAKE2b-512 of the bytes."""
-    seed, keynum, _pk = load_key()
-    key = Ed25519PrivateKey.from_private_bytes(seed)
-    if legacy:
-        signed = message
-        alg = b"Ed"
-    else:
-        signed = hashlib.blake2b(message, digest_size=64).digest()
-        alg = b"ED"
-    sig = key.sign(signed)
-    if len(sig) != 64:
-        raise SystemExit("ed25519 signature is not 64 bytes")
-    struct = alg + keynum + sig
-    global_msg = sig + trusted.encode("ascii")
-    global_sig = key.sign(global_msg)
-    body = (
-        "untrusted comment: " + UNTRUSTED + "\n"
-        + _b64(struct) + "\n"
-        + "trusted comment: " + trusted + "\n"
-        + _b64(global_sig) + "\n"
-    )
-    return body.encode("ascii")
 
 
 def _news_text_ok(text):

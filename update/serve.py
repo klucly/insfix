@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Serve a signed insfix manifest.
 
-    python3 update/serve.py       LAN dev server, 0.0.0.0:8767, UDP 8766
+    python3 update/serve.py       dev server, TCP 8767, UDP 8766
 
 The client asks this server on every boot. No gate file is required.
 The manifest signature is manifest.json.insig. A missing signature is
 not an install.
 """
 
+import json
 import re
 import socket
 from pathlib import Path
@@ -26,7 +27,8 @@ def asset_path(root, name):
     # payloads remain available to clients that already fetched a manifest.
     if re.fullmatch(r"[0-9]+\.zip", name):
         return root.parent / "generations" / "patches" / name
-    if name in ("InsFix.exe", "manifest.json", "news.json", "manifest.json.insig", "news.json.insig"):
+    if name in ("InsFix.exe", "THIRD_PARTY_NOTICES.txt", "manifest.json", "news.json",
+                "manifest.json.insig", "news.json.insig"):
         link = root.parent / "current"
         if link.is_symlink():
             active = link.resolve(strict=True)
@@ -80,9 +82,12 @@ def main():
     active = asset_path(root, "manifest.json")
     if not active or not active.is_file():
         raise SystemExit(f"{root}/manifest.json is missing; promote a signed release first")
+    offer = json.loads(active.read_bytes())
+    if offer["url"] != f"{common.DEV_BASE}/{offer['version']}.zip":
+        raise SystemExit("set INSFIX_DEV_HOST to the address used to sign the active manifest")
+    httpd = ThreadingHTTPServer((common.DEV_HOST, port), make_handler(root))
     threading.Thread(target=beacon, daemon=True).start()
-    httpd = ThreadingHTTPServer(("0.0.0.0", port), make_handler(root))
-    print(f"serving {root} at http://0.0.0.0:{port}/manifest.json", flush=True)
+    print(f"serving {root} at {common.DEV_BASE}/manifest.json", flush=True)
     httpd.serve_forever()
 
 

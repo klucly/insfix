@@ -5,6 +5,7 @@ The test binary trusts two software keys. The production header trusts
 the two enrolled Security Key credentials. This file checks both.
 """
 
+import base64
 import hashlib
 import tempfile
 from unittest.mock import patch
@@ -26,7 +27,7 @@ SIGNERS = []
 
 def test_signers():
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    hw = {pk for pk, _cred in common.load_fido_keys()} if (common.KEYS / "fido-a").exists() else set()
+    hw = {pk for pk, _cred in common.public_keys()}
     out = []
     for name in (b"A", b"B"):
         seed = hashlib.sha256(b"insfix-upd-test-seed-" + name).digest()
@@ -47,7 +48,7 @@ def sign_man(message, which=0, **kw):
 def check_production_header():
     import embed
     expected = (WORK / "insfix-upd-expected.h")
-    embed.write_key_header(expected, common.load_fido_keys())
+    embed.write_key_header(expected, common.public_keys())
     actual = (PATCH / "upd_embed.h").read_text()
     want = expected.read_text()
     expected.unlink()
@@ -57,8 +58,9 @@ def check_production_header():
 
 def compile_test(signers):
     from client_check import compile_client
-    if (common.KEYS / "fido-a").exists():
-        check_production_header()
+    check_production_header()
+    if any((common.KEYS / name).exists() for name in ("fido-a", "fido-b")):
+        common.load_fido_keys()
     compile_client(BIN, [(s["pk"], s["cred"]) for s in signers])
 
 
@@ -261,8 +263,12 @@ def main():
     game, www = prepare("minisign")
     write_case(www, label, version + 1, blob)
     dest = release_dir(www)
-    with patch.object(common, "KEYS", WORK / "legacy"):
-        legacy = common.sign_bytes((dest / "manifest.json").read_bytes(), legacy=True, trusted="version:old")
+    # Old format, signed with an in-memory fixture. No legacy key files.
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    key = Ed25519PrivateKey.from_private_bytes(SIGNERS[0]["seed"])
+    sig = key.sign((dest / "manifest.json").read_bytes())
+    legacy = (b"untrusted comment: legacy fixture\n" + base64.b64encode(b"Ed" + bytes(8) + sig)
+              + b"\ntrusted comment: version:old\n" + base64.b64encode(key.sign(sig + b"version:old")) + b"\n")
     (dest / "manifest.json.insig").write_bytes(legacy)
     check(game, www, "fail", -1, 0)
     if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
