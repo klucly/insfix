@@ -255,11 +255,11 @@ Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with
 32-bit `bin/engine.dll`. The 64-bit DLL is not in this package.
 
 - Original sha256 `0fe713dc561bf20b2c2e331db32510b4dbced3bafd4e82665d47f573c3e945aa`
-- Patched sha256 `18403f5ffc19441faea9ed35952cade77b1d721d2ae20c935465c7e899cd4ddf`
+- Patched sha256 `99d75864593783844b5daf583c3519b027d035795897a191ff8244e764487fcc`
 - Original size `4330952` patched size `4322304`
 - Code section `.ebc` VA `0x10735000`
-- SizeOfImage `0x736000` checksum `0x42efb3`
-- Orphaned Authenticode overlay dropped. The security directory was already empty.
+- SizeOfImage `0x736000` checksum `0x42d9a9`
+- Authenticode overlay dropped and certificate directory cleared.
 
 - `0x100a1450` reject existing entity index -> ent_existing 0x10735000 `e9ab3b6900909090`
 - `0x100a1a00` reject packet entity index -> ent_lookup 0x10735035 `e93036690090909090`

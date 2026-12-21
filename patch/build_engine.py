@@ -153,20 +153,25 @@ def build():
     if pe["size_headers"] < pe["sec"] + (pe["nsec"] + 1) * 40:
         raise SystemExit("no room for one section header")
 
-    # The security directory is empty. A WIN_CERTIFICATE overlay is still
-    # appended and cannot match a patched image. Drop it.
+    # Unlike section addresses, the certificate directory uses a file offset.
+    # The new section reuses the space occupied by the original certificate.
     last = pe["sec"] + (pe["nsec"] - 1) * 40
     rawsize, rawptr = struct.unpack_from("<II", original, last + 16)
     raw_end = rawptr + rawsize
     if raw_end > len(original):
         raise SystemExit("last section runs past the file")
+    if pe["ndd"] < 5 or struct.unpack_from("<II", original, pe["sec_dir"]) != (
+        raw_end, len(original) - raw_end
+    ):
+        raise SystemExit("expected certificate directory to describe the trailing overlay")
     overlay = original[raw_end:]
     if len(overlay) < 8:
-        raise SystemExit("expected the orphaned certificate overlay")
+        raise SystemExit("expected the certificate overlay")
     dw_len, revision, cert_type = struct.unpack_from("<IHH", overlay, 0)
     if dw_len != len(overlay) or revision != 0x0200 or cert_type != 0x0002:
         raise SystemExit("trailing bytes are not a WIN_CERTIFICATE")
     body = bytearray(original[:raw_end])
+    struct.pack_into("<II", body, pe["sec_dir"], 0, 0)
 
     sym, code = assemble()
     for _name, va, raw, symbol, n in SITES:
@@ -247,7 +252,7 @@ def append_notes(orig, new, old_size, new_size, size_image, checksum, log):
             f"- Original size `{old_size}` patched size `{new_size}`",
             f"- Code section `.ebc` VA `{CAVE_VA:#x}`",
             f"- SizeOfImage `{size_image:#x}` checksum `{checksum:#x}`",
-            "- Orphaned Authenticode overlay dropped. The security directory was already empty.",
+            "- Authenticode overlay dropped and certificate directory cleared.",
             "",
             *log,
             "",
