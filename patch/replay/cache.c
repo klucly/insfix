@@ -135,6 +135,24 @@ void cache_tests(void) {
     load("short-record", 0);
     files[TXT].size = 7;
     load("short-header", 0);
+    /* Unterminated fields, padding and runtime bindings must not leak. */
+    fixture(&files[TXT], 2, 1);
+    unsigned char *record = files[TXT].data + 8;
+    memset(record + 27, 'x', 224 - 27);
+    record[124] = 0;
+    memset(tab, 0xff, sizeof *tab);
+    loaded = count = 0;
+    replay_load();
+    assert(count == 1 && !tab->flags && !tab->entry && !tab->panel2);
+    assert(tab->name[62] == 'x' && !tab->name[63] && !tab->map[31] && !tab->mode[31]);
+    tab->entry = tab->panel2 = tab;
+    tab->flags = ~0u;
+    tab->unused = 0xff;
+    tab->mode[31] = 'x';
+    replay_save();
+    assert(!record[27] && !record[91] && !record[123] && !record[223]);
+    for (int i = 124; i < 192; ++i) assert(!record[i]);
+
     /* A cache read must not alias the master callback guard. */
     for (int version = 1; version <= 2; ++version) {
         fixture(&files[TXT], version, 1);

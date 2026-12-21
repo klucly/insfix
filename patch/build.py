@@ -506,7 +506,7 @@ def assemble(source_root):
         "-o", str(ed), str(tweet),
     ])
     objs = []
-    for name in ("browser.c", "sha256.c", "upd_mem.c", "upd.c", "upd_win.c"):
+    for name in ("browser.c", "browser_cache.c", "sha256.c", "upd_mem.c", "upd.c", "upd_win.c"):
         obj = WORK / name.replace(".c", ".o")
         run(CC + ["-c", "-o", str(obj), str(PATCH / name)])
         objs.append(str(obj))
@@ -551,6 +551,15 @@ def assemble(source_root):
         raise SystemExit(f"link addresses drifted: {sym.get('base'):#x} {sym.get('vars'):#x}")
     if sym.get("in_list") != DATA_VA + 11:
         raise SystemExit("master callback guard moved")
+    # browser_row.h and the SBX codec rely on these native row offsets.
+    for field, offset in {
+        "ESIZE": 252, "F_PL": 1, "O_IP": 0, "O_CPORT": 4, "O_QPORT": 6,
+        "O_FLAGS": 8, "O_PING": 24, "O_PLAYERS": 28, "O_MAXP": 32,
+        "O_BOTS": 36, "O_PASS": 40, "O_OFFICIAL": 41, "O_MOD": 42,
+        "O_NAME": 44, "O_MAP": 108, "O_PL": 140, "O_MODE": 204,
+    }.items():
+        if sym.get(field) != offset:
+            raise SystemExit(f"browser row layout changed at {field}")
     if sym.get("spam_state_end", 0) - sym.get("spam_state", 0) != 2064:
         raise SystemExit("spam_state size drifted from struct spam_state")
     if sym.get("spam_on", 0) - sym.get("spam_state", 0) != 2060:

@@ -129,72 +129,14 @@ lc_rec:
     mov eax, [esp]
     cmp [ebx + nread - vars], eax
     jne lc_bad
+    push eax  # validated record width
+    lea eax, [ebx + scratch - vars]
+    push eax
     imul eax, esi, ESIZE
     lea edx, [ebx + eax + tab - vars]
-    xor eax, eax
-lc_zz:
-    mov byte ptr [edx + eax], 0
-    inc eax
-    cmp eax, ESIZE
-    jb lc_zz
-    mov eax, [ebx + scratch - vars]
-    mov [edx + O_IP], eax
-    mov ax, [ebx + scratch + 4 - vars]
-    mov [edx + O_CPORT], ax
-    mov ax, [ebx + scratch + 6 - vars]
-    mov [edx + O_QPORT], ax
-    mov eax, [ebx + scratch + 8 - vars]
-    mov [edx + O_PING], eax
-    mov eax, [ebx + scratch + 12 - vars]
-    mov [edx + O_PLAYERS], eax
-    mov eax, [ebx + scratch + 16 - vars]
-    mov [edx + O_MAXP], eax
-    mov eax, [ebx + scratch + 20 - vars]
-    mov [edx + O_BOTS], eax
-    mov al, [ebx + scratch + 24 - vars]
-    mov [edx + O_PASS], al
-    mov al, [ebx + scratch + 25 - vars]
-    mov [edx + O_OFFICIAL], al
-    mov al, [ebx + scratch + 26 - vars]
-    mov [edx + O_MOD], al
-    push esi
     push edx
-    lea esi, [ebx + scratch + 28 - vars]
-    lea edi, [edx + O_NAME]
-    mov ecx, 64
-    call copy_cap
-    pop edx
-    pop esi
-    push esi
-    push edx
-    lea esi, [ebx + scratch + 92 - vars]
-    lea edi, [edx + O_MAP]
-    mov ecx, 32
-    call copy_cap
-    pop edx
-    pop esi
-    push esi
-    push edx
-    lea esi, [ebx + scratch + 124 - vars]
-    lea edi, [edx + O_PL]
-    mov ecx, 64
-    call copy_cap
-    pop edx
-    pop esi
-    cmp dword ptr [esp], 192
-    jz lc_nomode
-    push esi
-    push edx
-    lea esi, [ebx + scratch + 192 - vars]
-    lea edi, [edx + O_MODE]
-    mov ecx, 32
-    call copy_cap
-    pop edx
-    pop esi
-lc_nomode:
-    cmp byte ptr [edx + O_PL], 0
-    jz lc_next
-    or dword ptr [edx + O_FLAGS], F_PL
+    call browser_decode
+    add esp, 12
 lc_next:
     inc esi
     jmp lc_rec
@@ -308,61 +250,11 @@ wb_loop:
     jge wb_tail
     imul eax, esi, ESIZE
     lea edx, [ebx + eax + tab - vars]
-    lea ecx, [ebx + scratch - vars]
-    push edi
-    mov edi, ecx
-    xor eax, eax
-    mov ecx, 56
-wb_z:
-    mov dword ptr [edi + eax * 4], 0
-    inc eax
-    cmp eax, ecx
-    jb wb_z
-    pop edi
-    mov eax, [edx + O_IP]
-    mov [ebx + scratch - vars], eax
-    mov ax, [edx + O_CPORT]
-    mov [ebx + scratch + 4 - vars], ax
-    mov ax, [edx + O_QPORT]
-    mov [ebx + scratch + 6 - vars], ax
-    mov eax, [edx + O_PING]
-    mov [ebx + scratch + 8 - vars], eax
-    mov eax, [edx + O_PLAYERS]
-    mov [ebx + scratch + 12 - vars], eax
-    mov eax, [edx + O_MAXP]
-    mov [ebx + scratch + 16 - vars], eax
-    mov eax, [edx + O_BOTS]
-    mov [ebx + scratch + 20 - vars], eax
-    mov al, [edx + O_PASS]
-    mov [ebx + scratch + 24 - vars], al
-    mov al, [edx + O_OFFICIAL]
-    mov [ebx + scratch + 25 - vars], al
-    mov al, [edx + O_MOD]
-    mov [ebx + scratch + 26 - vars], al
-    push esi
-    push edi
     push edx
-    lea esi, [edx + O_NAME]
-    lea edi, [ebx + scratch + 28 - vars]
-    mov ecx, 64
-    call copy_cap
-    pop edx
-    push edx
-    lea esi, [edx + O_MAP]
-    lea edi, [ebx + scratch + 92 - vars]
-    mov ecx, 32
-    call copy_cap
-    pop edx
-    lea esi, [edx + O_PL]
-    lea edi, [ebx + scratch + 124 - vars]
-    mov ecx, 64
-    call copy_cap
-    lea esi, [edx + O_MODE]
-    lea edi, [ebx + scratch + 192 - vars]
-    mov ecx, 32
-    call copy_cap
-    pop edi
-    pop esi
+    lea eax, [ebx + scratch - vars]
+    push eax
+    call browser_encode
+    add esp, 8
     push 0
     lea eax, [ebx + scratch + 240 - vars]
     push eax

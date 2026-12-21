@@ -1,5 +1,6 @@
 #ifndef REPLAY_BROWSER_H
 #define REPLAY_BROWSER_H
+#include "../browser_row.h"
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -16,20 +17,6 @@ struct page {
     char unused[24];
     int mode;
 };
-struct row {
-    unsigned ip;
-    unsigned short port, query;
-    unsigned flags;
-    void *entry;
-    int handle;
-    void *panel;
-    int ping, players, max, bots;
-    unsigned char password, official, mod, unused;
-    char name[64], map[32], playlist[64], mode[32];
-    int handle2;
-    void *panel2, *entry2;
-    char tail[4];
-};
 struct clock_data { char pad[12]; float now; };
 struct child { void *widget; char pad[12]; };
 struct panel {
@@ -43,7 +30,6 @@ struct panel {
     char layout[0x30];
 };
 struct view { char pad[0x194]; struct panel *panel; char rest[0x44]; void *filters; char tail[0x1b8]; };
-_Static_assert(sizeof(struct row) == 252, "row size");
 _Static_assert(offsetof(struct page, mode) == 0x404, "page mode");
 _Static_assert(offsetof(struct panel, length) == 0x1c0, "visible vector");
 
