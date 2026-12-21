@@ -17,3 +17,5 @@ The refresh trace records elapsed milliseconds, browser state, ping gate, pendin
 The host seeds master arrival flags and initial widgets. The test exercises callback handling with simulated Steam dispatch, a synthetic clock, simplified panels and in-memory files. It stops at deferred paint after cache recovery. Native widget creation, real network timing, the stock comparator, disk failures, rendered layout and gameplay still require separate testing.
 
 [Arrival replay](arrival.c) drives the allocation and response hooks, page bindings, saved widget creation and filter combinations. Two mock panels share a pool during a ping pass. The fixture also tests the Home favorite seed, actual spam-list publication and a blocked Play arrival. Home script writes are declined by the simulated filesystem. The original empty-favorite arrival currently drops the seeded row because the favorite lookup receives the result of the spam check as its address. The trace preserves this behavior for separate review. The refresh scenario still seeds master arrivals independently.
+
+[Performance baseline and sampling instructions](PERFORMANCE.md)
