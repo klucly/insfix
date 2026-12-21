@@ -340,12 +340,12 @@ player_fail:
     lea_va eax, s_minp
     push eax
     call KV_INT
-    mov edx, eax
-    mov eax, [edi + O_PLAYERS]
-    sub eax, [edi + O_BOTS]
-    jns plf_min
-    xor eax, eax
-plf_min:
+    push eax
+    push dword ptr [edi + O_BOTS]
+    push dword ptr [edi + O_PLAYERS]
+    call browser_humans
+    add esp, 8
+    pop edx
     cmp eax, edx
     jl plf_bad
     mov ecx, [ebx + list - vars]
@@ -358,12 +358,12 @@ plf_min:
     lea_va eax, s_maxp
     push eax
     call KV_INT
-    mov edx, eax
-    mov eax, [edi + O_PLAYERS]
-    sub eax, [edi + O_BOTS]
-    jns plf_max
-    xor eax, eax
-plf_max:
+    push eax
+    push dword ptr [edi + O_BOTS]
+    push dword ptr [edi + O_PLAYERS]
+    call browser_humans
+    add esp, 8
+    pop edx
     cmp eax, edx
     jg plf_bad
 plf_ok:
@@ -530,29 +530,27 @@ om_fail:
     lea_va eax, s_official
     push eax
     call KV_INT
-    cmp eax, -1
-    jle om_mod
+    movzx edx, byte ptr [edi + O_OFFICIAL]
+    push edx
+    push eax
+    call browser_flag_rejects
+    add esp, 8
     test eax, eax
-    setnz al
-    cmp byte ptr [edi + O_OFFICIAL], al
-    jne om_bad
-om_mod:
+    jnz om_out
     mov ecx, esi
     push -1
     lea_va eax, s_mod
     push eax
     call KV_INT
-    cmp eax, -1
-    jle om_ok
+    movzx edx, byte ptr [edi + O_MOD]
+    push edx
+    push eax
+    call browser_flag_rejects
+    add esp, 8
     test eax, eax
-    setnz al
-    cmp byte ptr [edi + O_MOD], al
-    jne om_bad
+    jnz om_out
 om_ok:
     xor eax, eax
-    jmp om_out
-om_bad:
-    mov eax, 1
 om_out:
     pop ebp
     pop edi

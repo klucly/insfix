@@ -190,6 +190,21 @@ static void deadlines(void) {
     printf("no-clock stamp=%.0f timeout=%d due=%d\n", ping, expired, replay_due());
 }
 
+extern int browser_humans(unsigned, unsigned);
+extern int browser_flag_rejects(int, unsigned);
+
+static void numeric_filters(void) {
+    assert(browser_humans(5, 1) == 4);
+    assert(browser_humans(1, 5) == 0);
+    assert(browser_humans(0x80000000u, 0) == 0);
+    assert(browser_humans(0, 0xffffffffu) == 1);
+    for (int f = -2; f <= 2; ++f) {
+        assert(browser_flag_rejects(f, 0) == (f > 0));
+        assert(browser_flag_rejects(f, 1) == (f == 0));
+        assert(browser_flag_rejects(f, 2) == (f >= 0));
+    }
+}
+
 int main(int argc, char **argv) {
     setbuf(stdout, NULL);
     if (argc != 2) return 2;
@@ -197,6 +212,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "cache")) { cache_tests(); return 0; }
     if (!strcmp(argv[1], "refresh")) { refresh_tests(); return 0; }
     if (strcmp(argv[1], "filters")) return 2;
+    numeric_filters();
     playlists();
     page_switch();
     deadlines();

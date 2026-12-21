@@ -23,3 +23,14 @@ int browser_matches(const char *page, const char *playlist, const char *mode) {
                equal("nwi/comp", playlist) || (equal("custom", playlist) && !coop_mode(mode));
     return equal(page, playlist);
 }
+
+/* Match the 32-bit subtraction and sign test even for invalid counts. */
+int browser_humans(unsigned players, unsigned bots) {
+    unsigned humans = players - bots;
+    return humans > 0x7fffffffu ? 0 : (int)humans;
+}
+
+/* Official and mod filters share the same tri-state convention. */
+int browser_flag_rejects(int filter, unsigned value) {
+    return filter >= 0 && value != (unsigned)(filter != 0);
+}
