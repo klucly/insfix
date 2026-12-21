@@ -22,3 +22,20 @@ python3 patch/replay/benchmark.py /tmp/menu.frames
 ```
 
 The timeout ends sampling. The summarizer skips the initial damage notification. Run the browser tests before comparing the checked-in trace. With fixed simulated time the three refresh passes took 201, 3,899 and 3,900 ms. The complete scenario issued two master requests, one rules request, five pings and four cancellations. These durations reflect fixture scheduling and timeouts, independent of public servers or CPU speed.
+
+## Phase 2 comparison
+
+The client from bc7d0c0 (digest starting 0c9f802d80a030d8) ran in the same disposable copy and prefix with the settings above. Two concurrent isolated builds produced identical output trees, including the tested client. The client code section used 54,860 bytes.
+
+| Run | Menu ready (s) | Intervals | Median (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|
+| 1 | 3.817 | 594 | 8.325 | 10.271 |
+| 2 | 3.781 | 594 | 8.291 | 10.632 |
+| 3 | 3.805 | 594 | 8.273 | 10.648 |
+| 4 | 3.820 | 587 | 8.346 | 10.725 |
+| 5 (repeat) | 3.953 | 593 | 8.286 | 10.789 |
+| Median of focused runs | 3.817 | 594 | 8.291 | 10.648 |
+
+The first attempt at run 5 lost focus (3.806 s startup, 255 intervals, 9.706 ms median, 53.075 ms p95). It was excluded and repeated to match the focused baseline.
+
+The median p95 increased by 0.012 ms (0.11%), below the 5% review threshold. Menu readiness came 0.524 s earlier. The baseline ran first, so cache warming and run order could explain that difference. The fixed refresh trace, timings and request counts were unchanged. These runs covered the menu only. Multiplayer, profile, voice and updater interactions still need separate live checks.
