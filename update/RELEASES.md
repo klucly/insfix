@@ -61,6 +61,15 @@ Use `python3 update/pipeline.py inventory --build /tmp/insfix-full` for the comp
 - Never edit a signed bundle. If input bytes change, prepare again and sign the new bundle. A lower version cannot roll back an installed client. Use a new higher version carrying the corrected payload or restore the previous verified installation with the game closed.
 - `python3 update/pipeline.py inventory` writes a local inventory under update/staging. It checks DLL digests against SHA256SUMS.txt and verifies the three embedded resources. It lists separate engine, datacache, audio, playlist and lobby files. These six files still need manual delivery. The inventory is neither a signed remote attestation nor a check of the live Steam installation.
 
+### Restore an installation locally
+
+1. Before testing an update, save the installed files and their hashes outside the game directory. Include the client, Home page, three outer DLLs, three embedded resources, lobby layout, both playlists and any existing `client.dll.old`. An inventory records hashes only. Keep the matching files too.
+2. Close the game and confirm the client DLL is no longer mapped. Preserve settings. For a rollback, move pending `client.dll.new`, `news_home.html.new` and any updater resource `.res.new` files out of the game directory. A pending DLL can replace the restored client at the next boot.
+3. Verify the saved hashes. Stage replacements beside their destinations, restore changed or missing files from the same snapshot and put the client DLL back last. Check the complete set before relaunching. The updater can overwrite `client.dll.old` during a swap, so use the external snapshot.
+4. Launch again, verify the expected DLL is loaded, check the menu and confirm the hashes still match. The `ready` status can mean the swap is still pending. Check for `client.dll.new` before concluding that a restart installed the update.
+
+On a disposable Proton 9 copy, a blocked rename left the original DLL active. Once the blocker was removed, the next boot replaced the disk file and a further launch loaded the replacement. Manual restoration worked both after that update and with the current DLL missing between renames. Both builds displayed version 43, so the test used file hashes and mapped file identity. No remote rollback was exercised.
+
 ## Offline checks
 
 ```sh
