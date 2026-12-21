@@ -1,3 +1,55 @@
+# ebx = vars. Reset the rules scheduler only after its owner has handled
+# outstanding entries. Master completion retains the active count instead.
+rules_reset:
+    mov dword ptr [ebx + inflight - vars], 0
+    mov dword ptr [ebx + qhead - vars], 0
+    mov dword ptr [ebx + qtail - vars], 0
+    ret
+
+# Rebuild pending indices after the pool has moved. Clobbers esi and edi.
+rules_requeue:
+    mov dword ptr [ebx + qhead - vars], 0
+    mov dword ptr [ebx + qtail - vars], 0
+    xor esi, esi
+rules_next_row:
+    cmp esi, [ebx + count - vars]
+    jge rules_queued
+    imul edi, esi, ESIZE
+    lea edi, [ebx + edi + tab - vars]
+    and dword ptr [edi + O_FLAGS], ~F_QUEUED
+    call enqueue
+    inc esi
+    jmp rules_next_row
+rules_queued:
+    ret
+
+# esi = table index, edi = row, ebx = vars.
+enqueue:
+    test dword ptr [edi + O_FLAGS], F_PL
+    jnz eq_out
+    test dword ptr [edi + O_FLAGS], F_QUEUED
+    jnz eq_out
+    test dword ptr [edi + O_FLAGS], F_FLY
+    jnz eq_out
+    cmp dword ptr [edi + O_ENTRY], 0
+    jne eq_go
+    cmp dword ptr [edi + O_ENTRY2], 0
+    jz eq_out
+eq_go:
+    mov eax, [ebx + qtail - vars]
+    mov ecx, eax
+    inc ecx
+    and ecx, 511
+    cmp ecx, [ebx + qhead - vars]
+    je eq_out
+    mov edx, eax
+    shl edx, 2
+    mov [ebx + edx + queue - vars], esi
+    mov [ebx + qtail - vars], ecx
+    or dword ptr [edi + O_FLAGS], F_QUEUED
+eq_out:
+    ret
+
 .globl pump
 pump:
     push ebx
@@ -601,12 +653,7 @@ pf_drop:
 pf_pop:
     pop edx
 pf_zero:
-    mov dword ptr [edi + O_ENTRY], 0
-    mov dword ptr [edi + O_HANDLE], 0
-    mov dword ptr [edi + O_PANEL], 0
-    mov dword ptr [edi + O_ENTRY2], 0
-    mov dword ptr [edi + O_HANDLE2], 0
-    mov dword ptr [edi + O_PANEL2], 0
+    call bind_forget_both
 pf_step:
     inc esi
     jmp pf_pl
@@ -614,18 +661,7 @@ pf_counted:
     mov eax, [ebp - 4]
     mov [ebx + count - vars], eax
     mov dword ptr [ebx + inflight - vars], 0
-    mov dword ptr [ebx + qhead - vars], 0
-    mov dword ptr [ebx + qtail - vars], 0
-    xor esi, esi
-pf_re:
-    cmp esi, [ebx + count - vars]
-    jge pf_fly
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    and dword ptr [edi + O_FLAGS], 0xfffffffd
-    call enqueue
-    inc esi
-    jmp pf_re
+    call rules_requeue
 pf_fly:
     xor esi, esi
 pf_fly_loop:
@@ -940,32 +976,6 @@ ds_out:
     pop edi
     pop esi
     pop ebx
-    ret
-
-# Find ip in eax, query port in edx. ebx = vars.
-# Returns edi = row or 0. Preserves ebx, esi, ebp. ecx is scratched.
-find_row:
-    push esi
-    push ebp
-    xor ecx, ecx
-    mov esi, eax
-fr_loop:
-    cmp ecx, [ebx + count - vars]
-    jge fr_none
-    imul edi, ecx, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    cmp dword ptr [edi + O_IP], esi
-    jne fr_next
-    cmp word ptr [edi + O_QPORT], dx
-    je fr_out
-fr_next:
-    inc ecx
-    jmp fr_loop
-fr_none:
-    xor edi, edi
-fr_out:
-    pop ebp
-    pop esi
     ret
 
 # No-match return of the playlist ranker. edi is the id, ebx is the playlist.

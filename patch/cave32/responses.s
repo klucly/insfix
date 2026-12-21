@@ -542,20 +542,7 @@ apply_saved:
     push ebp
     call base
     mov ebx, eax
-    xor eax, eax
-    xor ecx, ecx
-as_any:
-    cmp ecx, [ebx + count - vars]
-    jge as_flag
-    imul edx, ecx, ESIZE
-    test dword ptr [ebx + edx + tab - vars + O_FLAGS], F_PL
-    jz as_any_next
-    mov eax, 1
-    jmp as_flag
-as_any_next:
-    inc ecx
-    jmp as_any
-as_flag:
+    call pool_has_playlist
     push eax  # Snapshot for the entire walk.
     xor esi, esi
 as_loop:

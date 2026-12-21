@@ -210,12 +210,7 @@ cp_pack:
     test eax, eax
     jz cp_keep
 cp_drop:
-    mov dword ptr [edi + O_ENTRY], 0
-    mov dword ptr [edi + O_HANDLE], 0
-    mov dword ptr [edi + O_PANEL], 0
-    mov dword ptr [edi + O_ENTRY2], 0
-    mov dword ptr [edi + O_HANDLE2], 0
-    mov dword ptr [edi + O_PANEL2], 0
+    call bind_forget_both
     jmp cp_step
 cp_keep:
     cmp ebp, esi
@@ -236,18 +231,7 @@ cp_step:
 cp_counted:
     mov [ebx + count - vars], ebp
     pop ebp
-    mov dword ptr [ebx + qhead - vars], 0
-    mov dword ptr [ebx + qtail - vars], 0
-    xor esi, esi
-cp_re:
-    cmp esi, [ebx + count - vars]
-    jge cp_out
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    and dword ptr [edi + O_FLAGS], 0xfffffffd
-    call enqueue
-    inc esi
-    jmp cp_re
+    call rules_requeue
 cp_out:
     pop edi
     pop esi

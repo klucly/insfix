@@ -193,20 +193,7 @@ rv_panel:
     mov [ebp - 28], eax
     lea esi, [eax + 0x1b4]
     mov [ebp - 8], esi
-    xor eax, eax
-    xor ecx, ecx
-rv_any:
-    cmp ecx, [ebx + count - vars]
-    jge rv_any_done
-    imul edx, ecx, ESIZE
-    test dword ptr [ebx + edx + tab - vars + O_FLAGS], F_PL
-    jz rv_any_next
-    mov eax, 1
-    jmp rv_any_done
-rv_any_next:
-    inc ecx
-    jmp rv_any
-rv_any_done:
+    call pool_has_playlist
     # Keep the pool snapshot private across panel and filter callbacks.
     mov [ebp - 12], eax
     xor ecx, ecx
@@ -621,20 +608,7 @@ keep_shown:
     jz ks_out
     mov [ebp - 16], eax
     lea esi, [eax + 0x1b4]
-    xor eax, eax
-    xor ecx, ecx
-ks_any:
-    cmp ecx, [ebx + count - vars]
-    jge ks_flag
-    imul edx, ecx, ESIZE
-    test dword ptr [ebx + edx + tab - vars + O_FLAGS], F_PL
-    jz ks_any_next
-    mov eax, 1
-    jmp ks_flag
-ks_any_next:
-    inc ecx
-    jmp ks_any
-ks_flag:
+    call pool_has_playlist
     mov [ebp - 12], eax
     mov dword ptr [ebp - 4], 0
     mov dword ptr [ebp - 8], 0

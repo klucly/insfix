@@ -1,0 +1,14 @@
+# Play state ownership
+
+The x86 files assemble together. Keep the physical layout in data.s stable. A saved server and a visible panel have different lifetimes.
+
+| State | Owner | Rule |
+|---|---|---|
+| Server identity and rows | pool.s, responses.s, completion.s | Look up IP and query port together. F_SEEN tracks master coverage. Pool compaction invalidates queued indices. |
+| Page and widget slots | bindings.s | Use bind_get with the owning panel. Child zero is valid. Clear only that panel on invalidation. Forget both bindings on eviction without dereferencing stale handles. |
+| Requests, pings and rules | scheduler.s | Keep F_AWAIT separate from F_SEEN. Rebuild queued indices after compaction. Master completion preserves inflight, while ping completion recounts active entry handles. |
+| Visibility | visibility.s and rows.s | Snapshot playlist presence once per walk. Pass the decision to should_show. Only the page owning the active ping pass hides awaiting rows. |
+| Cache | cache.s | Own file handles, record width and the SBX wire format. Restore row data without widget pointers. Skip saves of an empty pool. |
+| Home | home_requests.s and favorites.s | Maintain the independent menu table and favorite data. Home inclusion differs from Play filtering. |
+
+The master guard in_list stays at vars + 11. Only prepare, response, completion and the first post-reply hide pass change it. Run [browser replay](../replay/README.md) after changes to any of these boundaries.

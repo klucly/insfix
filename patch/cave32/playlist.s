@@ -282,33 +282,6 @@ aa_out:
     pop ebx
     ret
 
-# esi = table index, edi = row, ebx = vars.
-enqueue:
-    test dword ptr [edi + O_FLAGS], F_PL
-    jnz eq_out
-    test dword ptr [edi + O_FLAGS], F_QUEUED
-    jnz eq_out
-    test dword ptr [edi + O_FLAGS], F_FLY
-    jnz eq_out
-    cmp dword ptr [edi + O_ENTRY], 0
-    jne eq_go
-    cmp dword ptr [edi + O_ENTRY2], 0
-    jz eq_out
-eq_go:
-    mov eax, [ebx + qtail - vars]
-    mov ecx, eax
-    inc ecx
-    and ecx, 511
-    cmp ecx, [ebx + qhead - vars]
-    je eq_out
-    mov edx, eax
-    shl edx, 2
-    mov [ebx + edx + queue - vars], esi
-    mov [ebx + qtail - vars], ecx
-    or dword ptr [edi + O_FLAGS], F_QUEUED
-eq_out:
-    ret
-
 # ebx = vars. While servers are still arriving, keep the open page on the
 # playlist, mode, player, password, official, and mod checks, and in the
 # current column order. The row tick is outside Steam's callback. A reply

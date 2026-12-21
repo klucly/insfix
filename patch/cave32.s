@@ -2,6 +2,8 @@
 # Keep shared labels, macros and section transitions in source order.
 
 .include "cave32/base.s"             # Game addresses, macros and shared row helpers
+.include "cave32/bindings.s"         # Page lifetime and per-row widget slots
+.include "cave32/pool.s"             # Shared server identity and playlist presence
 .include "cave32/playlist.s"         # Playlist matching and applying filters
 .include "cave32/scheduler.s"        # Rules queue, timed ping passes and refresh timing
 .include "cave32/requests.s"         # Master request gates and page changes
