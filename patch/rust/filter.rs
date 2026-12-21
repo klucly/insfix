@@ -1,39 +1,4 @@
-//! Freestanding alternative to patch/browser.c, compiled as one i386 object.
-#![no_std]
-#![deny(unsafe_op_in_unsafe_fn)]
-
-use core::arch::global_asm;
 use core::ffi::{CStr, c_char};
-
-// The game adapters promise only four-byte alignment. Repack their cdecl
-// arguments so ESP is 16-byte aligned before each Rust call. Leave argument
-// removal to the original caller, just as the C object does.
-global_asm!(
-    r#"
-    .text
-    .macro aligned name, argc
-    .globl \name
-    .type \name, @function
-\name:
-    push ebp
-    mov ebp, esp
-    and esp, -16
-    sub esp, 16 - 4 * \argc
-    .if \argc == 3
-    push dword ptr [ebp + 16]
-    .endif
-    push dword ptr [ebp + 12]
-    push dword ptr [ebp + 8]
-    call rust_\name
-    leave
-    ret
-    .size \name, . - \name
-    .endm
-    aligned browser_matches, 3
-    aligned browser_humans, 2
-    aligned browser_flag_rejects, 2
-"#
-);
 
 unsafe extern "C" {
     fn browser_compare(a: *const c_char, b: *const c_char) -> i32;

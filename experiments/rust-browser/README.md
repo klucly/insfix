@@ -1,19 +1,16 @@
-# Rust browser policy pilot
+# Rust browser comparison
 
-The pilot replaces all three functions in [browser.c](../../patch/browser.c) with [browser.rs](browser.rs) in a temporary 32-bit build. The checkout, installed game and normal release path continue to use C.
-
-## Reproduce
-
-Use the [client build prerequisites](../../README.md), including a pristine 32-bit client, the local public enrollment records, GCC multilib, GNU binutils and a Linux host that can run i386 binaries. Install the Rust target once and run from the repository root.
+The [runner](run.py) compiles the current [client runtime](../../patch/rust/lib.rs) with production flags. It retrieves the four former C modules from Git revision 5ffd196 and renames their symbols for a same-process comparison. This test needs that revision locally, GCC multilib, GNU binutils, Rust with the i586 Linux target, and a host that runs 32-bit binaries.
 
 ```sh
-rustup target add i586-unknown-linux-gnu
-python3 -B experiments/rust-browser/run.py
+python3 -B experiments/rust-browser/run.py --check
 ```
 
-[The runner](run.py) uses separate temporary copies for each build. In the Rust copy it changes only the compiler invocation for browser.c in the builder and replay harness. It leaves the linker, relocation checks, C callers, game adapters and test assertions intact. No DLL is retained. No game, signing or release operation is started.
+Omit `--check` for the original two-order policy benchmark. [Table tests](tables.c) compare cache records, queue indices, rows, flags, favorites and returned slots after 2,048 deterministic sequences. Run [browser replay](../../patch/replay/README.md) separately for the calling adapters and fake game.
 
-## Measurements
+## Historical filter-only measurements
+
+The original temporary-build pilot was superseded when Rust became part of the production client.
 
 Reference commit ecfcf54. AMD Ryzen 5 5600H, CPU 0, GCC 16.2.1 with the project's 32-bit size flags, rustc 1.92.0 targeting i586 Linux with size optimization, PIC, panic abort and overflow checks enabled. The Linux target supplies an ELF object to the existing PE builder. The object requires only the comparator and linker GOT. No heap or Rust standard library runtime is linked.
 
@@ -40,7 +37,3 @@ The 90-byte total growth includes 84 bytes attributed to browser.o, four more by
 A second two-order run measured paired changes of −13.0% and −11.5% for matching, and +54.7% and +47.5% for the numeric pair.
 
 Each row uses 20 pairs after two warmups with alternating execution order. The harness times batches of 1,024,000 playlist decisions or 10,240,000 numeric pairs. Times include input selection, calls, alignment adapters and accumulation. Playlist calls use the same host strcasecmp implementation as the replay. The benchmark uses synthetic ASCII inputs. A nanosecond difference here does not establish an in-game performance change.
-
-## Decision
-
-Keep C as the default for now. The port establishes feasibility at modest code cost. The Rust policy uses borrowed C strings and explicit wrapping arithmetic. Its small size and lack of ownership or allocation logic limit what this experiment demonstrates about memory safety. Native callers must still supply readable, immutable, NUL-terminated strings valid for the call. The comparator and stack adapters remain trusted. The pilot has no live Proton or game-comparator validation. A module operating on length-delimited data, such as the cache codec, would exercise more of Rust's bounds checking.

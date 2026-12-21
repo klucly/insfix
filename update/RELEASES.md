@@ -8,7 +8,7 @@ Run `python3 update/pipeline.py status` to see the checkout version and commit, 
 
 ## First use
 
-- Use the normal 32-bit client build environment, Python with cryptography, GCC with 32-bit libraries, and the enrolled public metadata. Hardware signing uses fido2-token, fido2-assert and setsid. Keep enrollment records local.
+- Use the normal 32-bit client build environment, Python with cryptography, GCC with 32-bit libraries, Rust 1.92.0 with `rustup target add i586-unknown-linux-gnu`, and the enrolled public metadata. Hardware signing uses fido2-token, fido2-assert and setsid. Keep enrollment records local.
 - Restart any old instance of `python3 update/serve.py` once to load the new handler. It reads legacy update/dev until the first promotion. A new server with no offer can start after promotion. Check the LAN address in common.py before preparation.
 - Allocate a fresh integer and display label in update/VERSION for changed payloads. The deterministic ZIP format changes archive bytes relative to earlier releases, even for the same DLL. **Do not reuse version 43 for the first new package.** Reusing the same integer for identical ZIP bytes is supported when promoting dev to GitHub.
 - For GitHub, prepare a clean dev commit with the intended version and source changes, push it, and provide the user's final changelog. Use `GH_TOKEN` or `GITHUB_TOKEN` in the publishing environment with permission to publish releases. The pipeline no longer reads a plaintext credentials file. Private GitHub assets are unavailable to an anonymous game client.

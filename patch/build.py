@@ -387,7 +387,14 @@ def read_imports(data, pe):
     return found
 
 
-BROWSER_SOURCES = ("browser.c", "browser_cache.c", "browser_pool.c", "browser_home.c")
+def compile_rust(obj):
+    """Compile the same freestanding, position-independent object for replay and release."""
+    run(["rustc", "--edition=2024", "--crate-type=lib", "--emit=obj",
+         "--target", "i586-unknown-linux-gnu", "-Copt-level=s", "-Cpanic=abort",
+         "-Crelocation-model=pic", "-Coverflow-checks=yes", "-Dwarnings",
+         str(PATCH / "rust/lib.rs"), "-o", str(obj)])
+    check_relocations([obj])
+
 
 CC = [
     "gcc", "-m32", "-Os", "-fPIC",
@@ -419,7 +426,7 @@ def write_import_stores():
 
 
 def size_report(sym, link_map, sections, page_size):
-    """Report final linked offsets, including only retained C functions."""
+    """Report final linked offsets, including only retained C and Rust functions."""
     code_size = len(sections[".text"][1])
     ro_va, ro = sections[".rodata"]
     resource_size = sym["__resources_end"] - ro_va
@@ -449,7 +456,7 @@ def size_report(sym, link_map, sections, page_size):
         f"- Read-only data includes `{resource_size}` bytes of embedded resources with alignment "
         f"and `{len(ro) - resource_size}` bytes of other constants, GOT and padding.",
         "", "### Linked client code contributions", "",
-        "| Assembly module or C object | Bytes |", "|---|---:|",
+        "| Assembly module or linked object | Bytes |", "|---|---:|",
         *(f"| `{name}` | {size} |" for name, size in sizes),
         f"| Total | {sum(n for _, n in sizes)} |",
     ]
@@ -477,8 +484,10 @@ def assemble(source_root):
         "-u", "crypto_sign_ed25519_tweet_open",
         "-o", str(ed), str(tweet),
     ])
-    objs = []
-    for name in (*BROWSER_SOURCES, "sha256.c", "upd_mem.c", "upd.c", "upd_win.c"):
+    rust = WORK / "runtime.o"
+    compile_rust(rust)
+    objs = [str(rust)]
+    for name in ("sha256.c", "upd_mem.c", "upd.c", "upd_win.c"):
         obj = WORK / name.replace(".c", ".o")
         run(CC + ["-c", "-o", str(obj), str(PATCH / name)])
         objs.append(str(obj))
@@ -519,7 +528,7 @@ def assemble(source_root):
         raise SystemExit("master callback guard moved")
     # browser_row.h and the SBX codec rely on these native row offsets.
     for field, offset in {
-        "MMAX": 128, "FSIZE": 12, "F_SEEN": 16,
+        "MMAX": 128, "FMAX": 64, "FSIZE": 12, "F_SEEN": 16,
         "MAXN": 512, "ESIZE": 252, "F_PL": 1, "O_IP": 0, "O_CPORT": 4, "O_QPORT": 6,
         "F_QUEUED": 2, "F_FLY": 4, "O_ENTRY": 12, "O_ENTRY2": 244,
         "O_FLAGS": 8, "O_PING": 24, "O_PLAYERS": 28, "O_MAXP": 32,
@@ -528,6 +537,9 @@ def assemble(source_root):
     }.items():
         if sym.get(field) != offset:
             raise SystemExit(f"browser row layout changed at {field}")
+    for table in ("count", "tab", "mcount", "mtab", "mstage", "ftab", "qhead", "queue"):
+        if sym[table] % 4:
+            raise SystemExit(f"misaligned Rust input: {table}")
     if sym["qtail"] != sym["qhead"] + 4 or sym["tab"] - sym["queue"] != 512 * 4:
         raise SystemExit("rules queue layout changed")
     if sym.get("spam_state_end", 0) - sym.get("spam_state", 0) != 2064:

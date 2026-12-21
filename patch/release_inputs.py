@@ -18,7 +18,7 @@ def fingerprint(root=ROOT):
     files = [root / name for name in (HOME, *RESOURCES, "update/VERSION",
                                        "update/common.py", "update/embed.py")]
     for path in (root / "patch").rglob("*"):
-        if (path.suffix in {".s", ".inc", ".ld", ".c", ".h", ".py"}
+        if (path.suffix in {".s", ".inc", ".ld", ".rs", ".c", ".h", ".py"}
                 and path.name not in GENERATED and path.is_file()):
             files.append(path)
     digest = hashlib.sha256()

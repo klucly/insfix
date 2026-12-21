@@ -6,7 +6,7 @@ rules_reset:
     mov dword ptr [ebx + qtail - vars], 0
     ret
 
-# C owns the ring indices and queued flags. Keep Steam handles here.
+# Rust owns the ring indices and queued flags. Keep Steam handles here.
 .macro rules_call target, bytes
     lea eax, [ebx + queue - vars]
     push eax

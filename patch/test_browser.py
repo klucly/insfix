@@ -75,15 +75,14 @@ def compile_replay(work):
     (work / "upd.c").write_bytes((build.PATCH / "upd.c").read_bytes())
     subprocess.run(["gcc", "-m32", "-O2", "-mstackrealign", "-ffunction-sections",
                     "-I", build.PATCH, "-c", "upd.c"], cwd=work, check=True)
-    sources = [build.PATCH / name for name in build.BROWSER_SOURCES]
-    subprocess.run(build.CC + ["-c", *sources], cwd=work, check=True)
+    build.compile_rust(work / "runtime.o")
     subprocess.run(["as", "--32", "-I", build.PATCH, "-o", "adapter.o", FIXTURES / "adapter.s"],
                    cwd=work, check=True)
     subprocess.run(["gcc", "-m32", "-O2", "-Wall", "-Wextra", "-Werror", "-no-pie",
                     FIXTURES / "scenarios.c", FIXTURES / "cache.c", FIXTURES / "refresh.c",
                     FIXTURES / "arrival.c", FIXTURES / "services.c", FIXTURES / "mute.c",
                     FIXTURES / "tables.c", FIXTURES / "home.c", "adapter.o",
-                    *(src.with_suffix(".o").name for src in sources),
+                    "runtime.o",
                     "upd.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
     return work / "replay"
 

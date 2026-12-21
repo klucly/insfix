@@ -1,8 +1,8 @@
 # Play browser replay
 
-Run `python3 patch/test_browser.py -v` from the checkout root. This requires GNU as, GCC with 32-bit libc and an environment that can execute i386 binaries. The test uses synthetic inputs and needs no game installation, Steam, signing metadata or network.
+Run `python3 patch/test_browser.py -v` from the checkout root. This requires GNU as, Rust with the i586-unknown-linux-gnu target, GCC with 32-bit libc and an environment that can execute i386 binaries. The test uses synthetic inputs and needs no game installation, Steam, signing metadata or network.
 
-The [runner](../test_browser.py) builds [adapter.s](adapter.s) with the production assembly and freestanding browser C objects. It redirects game addresses and continuations in temporary source copies. The [fixture layouts](browser.h) model the fields touched by each scenario. Each scenario runs in two fresh processes. Their ordered outputs must agree with each other and the reviewed reference trace. Review the first differing event before changing expectations. Preserve the traces during mechanical refactoring.
+The [runner](../test_browser.py) builds [adapter.s](adapter.s) with the production assembly and freestanding Rust object. It redirects game addresses and continuations in temporary source copies. The [fixture layouts](browser.h) model the fields touched by each scenario. Each scenario runs in two fresh processes. Their ordered outputs must agree with each other and the reviewed reference trace. Review the first differing event before changing expectations. Preserve the traces during mechanical refactoring.
 
 ## Scenarios
 

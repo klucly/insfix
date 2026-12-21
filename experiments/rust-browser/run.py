@@ -1,9 +1,6 @@
-"""Run a disposable C/Rust comparison. The checkout remains the C reference."""
+"""Compare the production Rust object with the last C browser revision."""
 from pathlib import Path
-import hashlib
 import os
-import re
-import shutil
 import statistics
 import subprocess
 import sys
@@ -14,8 +11,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT))
 from patch import build
 
-TARGET = "i586-unknown-linux-gnu"
-FUNCTIONS = ("browser_matches", "browser_humans", "browser_flag_rejects")
+BASELINE = "5ffd196d46b0f124f993522b14470a76f8400de6"
 
 
 def run(*args, cwd=None, env=None):
@@ -27,73 +23,36 @@ def run(*args, cwd=None, env=None):
 
 
 def compile_objects(work):
-    c = work / "c.o"
-    rust = work / "rust.o"
-    run(*build.CC, "-c", ROOT / "patch/browser.c", "-o", c)
-    run("rustc", "--edition=2024", "--crate-type=lib", "--emit=obj", "--target", TARGET,
-        "-Copt-level=s", "-Cpanic=abort", "-Crelocation-model=pic", "-Coverflow-checks=yes",
-        "-Dwarnings", HERE / "browser.rs", "-o", rust)
-    build.check_relocations([c, rust])
-    for obj in (c, rust):
-        symbols = {line.split()[-1] for line in run("nm", "-u", obj).splitlines()}
-        if symbols - {"_GLOBAL_OFFSET_TABLE_", "browser_compare"}:
-            raise SystemExit(f"unexpected imports in {obj.name}: {symbols}")
+    objects = []
+    for name in ("browser", "browser_pool", "browser_home", "browser_cache"):
+        source = work / (name + ".c")
+        source.write_text(run("git", "show", f"{BASELINE}:patch/{source.name}", cwd=ROOT))
+        obj = source.with_suffix(".o")
+        run(*build.CC, "-c", source, "-o", obj)
+        objects.append(obj)
+    c = work / "reference.o"
+    run("ld", "-m", "elf_i386", "-r", *objects, "-o", c)
+    symbols = [line.split()[-1] for line in run("nm", "-g", "--defined-only", c).splitlines()
+               if " T " in line]
+    run("objcopy", *(f"--redefine-sym={f}=c_{f}" for f in symbols), c)
+    rust = work / "runtime.o"
+    build.compile_rust(rust)
     return c, rust
 
 
-def replace_once(path, original, replacement):
-    text = path.read_text()
-    if text.count(original) != 1:
-        raise SystemExit(f"review compiler integration in {path.name}")
-    path.write_text(text.replace(original, replacement))
-
-
-def client(work, name, rust=None):
-    tree = work / name
-    patch = tree / "patch"
-    shutil.copytree(ROOT / "patch", patch, ignore=shutil.ignore_patterns("__pycache__"))
-    # Replay imports the checkout's updater helpers for resource generation.
-    (tree / "update").symlink_to(ROOT / "update", target_is_directory=True)
-    env = dict(os.environ, INSFIX_PRISTINE=str(build.INPUTS.resolve()))
-    env.pop("SBX_ORIGINAL", None)
-    if rust is not None:
-        # Only temporary copies of these two compiler invocations change.
-        # Install the identical object in both links under the usual object name.
-        (patch / "pilot.o").write_bytes(rust.read_bytes())
-        command = 'run(CC + ["-c", "-o", str(obj), str(PATCH / name)])'
-        replace_once(patch / "build.py", command,
-                     'if name == "browser.c":\n'
-                     '            obj.write_bytes((PATCH / "pilot.o").read_bytes())\n'
-                     '        else:\n            ' + command)
-        replace_once(patch / "test_browser.py", '    subprocess.run(build.CC + ["-c", *sources],',
-                     '    (work / "browser.o").write_bytes((build.PATCH / "pilot.o").read_bytes())\n'
-                     '    subprocess.run(build.CC + ["-c", *(s for s in sources if s.name != "browser.c")],')
-    python = [sys.executable, "-B"]
-    print(name, run(*python, "patch/test_browser.py", cwd=tree, env=env).strip(), flush=True)
-    run(*python, "patch/build.py", "--source-root", ROOT, cwd=tree, env=env)
-    log = (tree / "BYTELOG.md").read_text()
-    sizes = dict(re.findall(r'\| `([\w. ]+)` \| (\d+) \|', log))
-    sections = dict(re.findall(r'Section `(\.\w+)` .*?bytes `(\d+)`', log))
-    dll = (tree / "insurgency/bin/client.dll").read_bytes()
-    digest = hashlib.sha256(dll).hexdigest()
-    if name == "C" and digest not in (ROOT / "SHA256SUMS.txt").read_text():
-        print("Note: local C build differs from checkout ledger")
-    print(name, "browser.o", sizes["browser.o"], "padding", sizes.get("linker padding", "0"),
-          sections, "DLL", len(dll), digest, flush=True)
-
-
-def benchmark(work, c, rust):
-    renamed = work / "reference.o"
-    run("objcopy", *(f"--redefine-sym={f}=c_{f}" for f in FUNCTIONS), c, renamed)
+def benchmark(work, renamed, rust):
     cpu = min(os.sched_getaffinity(0))
     print("CPU", cpu)
     for first, second in ((renamed, rust), (rust, renamed)):
         exe = work / "compare"
         run("gcc", "-m32", "-O2", "-no-pie", "-Wall", "-Wextra", "-Werror",
-            HERE / "compare.c", first, second, "-o", exe)
+            "-I", build.PATCH, HERE / "compare.c", HERE / "tables.c",
+            first, second, "-Wl,--gc-sections", "-o", exe)
         print("Link order:", first.name, second.name)
-        output = run("taskset", "-c", str(cpu), exe)
+        output = run("taskset", "-c", str(cpu), exe, *sys.argv[1:])
         print(output, end="")
+        if "--check" in sys.argv:
+            break
         summarize(output)
 
 
@@ -113,6 +72,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="insfix-rust-") as folder:
         work = Path(folder)
         c, rust = compile_objects(work)
-        client(work, "C")
-        client(work, "Rust", rust)
         benchmark(work, c, rust)

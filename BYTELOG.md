@@ -4,20 +4,20 @@
 Caption command copies are bounded in this same cave.
 
 - Original sha256 `10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80`
-- Patched sha256 `54da3e0332964f233cd1e8df754876e10c805c278f2aad47223359e3e73cb849`
-- Original size `7747528` patched size `8026624`
-- Section `.sbc` VA `0x108a3000` file `0x760e00` bytes `49998`
-- Section `.sbr` VA `0x108b0000` file `0x76d200` bytes `20876`
-- Section `.sbd` VA `0x108b6000` file `0x772400` bytes `218188`
-- SizeOfImage `0x8ec000` checksum `0x7b1298`
+- Patched sha256 `ad0b0543a830f71511f4ca03a8dc846248efa9a3e0060060c2c6fa44d2df70b5`
+- Original size `7747528` patched size `8028672`
+- Section `.sbc` VA `0x108a3000` file `0x760e00` bytes `51866`
+- Section `.sbr` VA `0x108b0000` file `0x76da00` bytes `20876`
+- Section `.sbd` VA `0x108b6000` file `0x772c00` bytes `218188`
+- SizeOfImage `0x8ec000` checksum `0x7b591e`
 - Authenticode directory cleared. The original signature cannot cover a patched image.
 
-- Code uses `49998` bytes, `3250` bytes free before the next page. Sections grow automatically.
+- Code uses `51866` bytes, `1382` bytes free before the next page. Sections grow automatically.
 - Read-only data includes `14538` bytes of embedded resources with alignment and `6338` bytes of other constants, GOT and padding.
 
 ### Linked client code contributions
 
-| Assembly module or C object | Bytes |
+| Assembly module or linked object | Bytes |
 |---|---:|
 | `base.s` | 1288 |
 | `bindings.s` | 500 |
@@ -41,16 +41,14 @@ Caption command copies are bounded in this same cave.
 | `mute.s` | 687 |
 | `options.s` | 1494 |
 | `caption.s` | 236 |
-| `browser.o` | 465 |
-| `browser_cache.o` | 343 |
-| `browser_pool.o` | 374 |
-| `browser_home.o` | 919 |
+| `runtime.o` | 3963 |
 | `sha256.o` | 993 |
 | `upd_mem.o` | 167 |
-| `upd.o` | 9107 |
+| `upd.o` | 9111 |
 | `upd_win.o` | 6479 |
 | `ed25519.o` | 5577 |
-| Total | 49998 |
+| `linker padding` | 2 |
+| Total | 51866 |
 
 ### Hook changes
 

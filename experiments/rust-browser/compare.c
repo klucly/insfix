@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
+#include <string.h>
 #include <time.h>
 
 typedef int match_fn(const char *, const char *, const char *);
@@ -84,8 +85,12 @@ static double measure(match_fn *match, humans_fn *humans, flag_fn *flag, int num
     return (double)elapsed / (batches * 512);
 }
 
-int main(void) {
+extern void table_check(void);
+
+int main(int argc, char **argv) {
     check();
+    table_check();
+    if (argc == 2 && !strcmp(argv[1], "--check")) return 0;
     for (int kind = 0; kind < 2; ++kind) {
         for (int round = 0; round < 22; ++round) {
             double times[2];
