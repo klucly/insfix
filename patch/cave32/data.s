@@ -290,3 +290,8 @@ news_busy: .byte 0
 .equ NEWS_SIZE, 440
 news_pending: .space NEWS_SIZE
 news_active: .space NEWS_SIZE
+worker_kernel: .long 0
+update_retry: .byte 0
+spam_retry: .byte 0
+repair_retry: .byte 0
+news_retry: .byte 0

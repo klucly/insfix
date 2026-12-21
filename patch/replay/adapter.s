@@ -106,7 +106,13 @@ fake_IAT_MODNAME: .long replay_module
 fake_IAT_CREATE:  .long replay_open
 fake_IAT_WRITE:   .long replay_write
 fake_IAT_READ:    .long replay_read
-fake_IAT_CLOSE:   .long replay_close
+fake_IAT_CLOSE:   .long fake_close
+.text
+fake_close:
+    cmp dword ptr [esp + 4], 123
+    je service_close
+    jmp replay_close
+.data
 fake_IAT_LOG:     .long replay_log
 .text
 fake_POSTRULE:

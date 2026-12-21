@@ -4,7 +4,7 @@
 
 typedef int (__attribute__((stdcall)) *worker)(void *);
 static worker queue[16];
-static int head, tail, reject, calls[6], starts, paints;
+static int head, tail, closed, reject, calls[6], starts, paints;
 static unsigned char panel[0x200], record[128];
 unsigned char fake_STATS_OBJ[0x200];
 extern unsigned char upd_boot, upd_busy, js_once, menu_pending, menu_real;
@@ -20,7 +20,7 @@ void *fake_nwi_lookup(void) { return panel[0x1b1] ? record : NULL; }
 
 WIN void *service_load(const char *name, void *file, unsigned flags) {
     assert(!file && !flags && !strcasecmp(name, "kernel32.dll"));
-    return panel;
+    return reject == 2 ? NULL : panel;
 }
 static WIN unsigned launch(void *attrs, unsigned stack, worker fn, void *arg,
                            unsigned flags, void *id) {
@@ -32,7 +32,13 @@ static WIN unsigned launch(void *attrs, unsigned stack, worker fn, void *arg,
 }
 WIN void *service_proc(void *lib, const char *name) {
     assert(lib == panel && !strcmp(name, "CreateThread"));
-    return launch;
+    return reject == 3 ? NULL : launch;
+}
+
+WIN int service_close(unsigned handle) {
+    assert(handle == 123);
+    ++closed;
+    return 1;
 }
 
 __attribute__((force_align_arg_pointer))
@@ -48,7 +54,7 @@ int upd_go(void *imports, int mode, void *spam, struct news_source *source) {
         assert(!strcmp(source->sig, "signature"));
     }
     ++calls[mode];
-    return 0;
+    return mode == 1 && calls[1] == 2 ? -1 : 0; /* Worker reported failure. */
 }
 static void finish(int mode) {
     int before = calls[mode];
@@ -56,11 +62,22 @@ static void finish(int mode) {
     assert(calls[mode] == before + 1);
 }
 
+static void cooldown(void) {
+    int before = tail;
+    for (int i = 0; i < 30; ++i) replay_paint(panel);
+    assert(tail == before);
+}
+
 void service_tests(void) {
+    for (reject = 2; reject <= 3; ++reject) {
+        replay_click();
+        assert(!upd_busy && !tail && !calls[1]);
+    }
     reject = 1;
     replay_paint(panel);
     assert(!upd_boot && !upd_busy && !tail && !calls[0] && starts == 1);
     reject = 0;
+    cooldown();
     fake_STATS_OBJ[0x60] = 1;
     fake_STATS_OBJ[0x88] = 42;
     replay_paint(panel);
@@ -68,7 +85,7 @@ void service_tests(void) {
     replay_click();
     panel[0x1b1] = 1;
     replay_paint(panel);
-    assert(tail == 2 && starts == 2 && paints == 3 && menu_real && !menu_pending);
+    assert(tail == 2 && starts == 2 && paints == 33 && menu_real && !menu_pending);
     assert(record[0x30] == 42);
     replay_spam_refresh();
     assert(spam_busy && tail == 2);
@@ -78,6 +95,7 @@ void service_tests(void) {
     replay_paint(panel);
     assert(!upd_busy && !news_busy && news_pending.url[0]);
     reject = 0;
+    cooldown();
     replay_paint(panel);
     assert(upd_busy && news_busy && !news_pending.url[0] && tail == 4);
     replay_click();
@@ -107,5 +125,10 @@ void service_tests(void) {
     assert(tail == head && calls[4] == 1 && calls[0] == 1 && calls[3] == 1);
     reject = 1;
     replay_click();
-    assert(!upd_busy && calls[1] == 2); /* Existing synchronous fallback. */
+    assert(!upd_busy && calls[1] == 1 && head == tail);
+    reject = 0;
+    replay_click();
+    assert(upd_busy && calls[1] == 1);
+    finish(1);
+    assert(!upd_busy && closed == tail);
 }

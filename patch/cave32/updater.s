@@ -60,6 +60,12 @@ upd_kick:
     push esi
     push edi
     mov esi, eax
+    # Called on the menu thread. Retain one module reference even if
+    # repeated CreateThread attempts fail under resource pressure.
+    lea_va edi, worker_kernel
+    mov eax, [edi]
+    test eax, eax
+    jnz kick_resolve
     lea_va ebx, s_k32
     push 0
     push 0
@@ -69,6 +75,8 @@ upd_kick:
     call eax
     test eax, eax
     jz kick_no
+    mov [edi], eax
+kick_resolve:
     mov edi, eax
     lea_va ebx, s_thread
     push ebx
@@ -87,6 +95,9 @@ upd_kick:
     call eax
     test eax, eax
     jz kick_no
+    # No join. The worker owns its busy flag until completion.
+    push eax
+    call_iat IAT_CLOSE
     mov eax, 1
     jmp kick_out
 kick_no:
@@ -107,10 +118,8 @@ upd_click:
     call upd_kick
     test eax, eax
     jnz uc_out
-    mov eax, 1
-    call upd_call
-    call base
-    mov ebx, eax
+    # Never run WinHTTP or installation on the game thread. Leave the
+    # current offer intact so another explicit click can try again.
     mov byte ptr [ebx + upd_busy - vars], 0
 uc_out:
     ret

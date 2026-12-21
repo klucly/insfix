@@ -20,17 +20,30 @@ menu_services:
 
 # ebx = vars. Reserve before launch because a worker may finish before
 # CreateThread returns. A rejected launch is retryable on a later tick.
-.macro start_once started, busy, worker
+# Cool down each rejected automatic launch for 30 paints. Explicit user
+# clicks can retry immediately without delaying profile or Home work.
+.equ RETRY_PAINTS, 30
+.macro retry_gate counter
+    cmp byte ptr [ebx + \counter - vars], 0
+    je 3f
+    dec byte ptr [ebx + \counter - vars]
+    ret
+3:
+.endm
+
+.macro start_once started, busy, worker, retry
     cmp byte ptr [ebx + \started - vars], 0
     jne 2f
     cmp byte ptr [ebx + \busy - vars], 0
     jne 2f
+    retry_gate \retry
     mov byte ptr [ebx + \started - vars], 1
     mov byte ptr [ebx + \busy - vars], 1
     lea_va eax, \worker
     call upd_kick
     test eax, eax
     jnz 2f
+    mov byte ptr [ebx + \retry - vars], RETRY_PAINTS
     mov byte ptr [ebx + \started - vars], 0
     mov byte ptr [ebx + \busy - vars], 0
 2:
@@ -38,10 +51,10 @@ menu_services:
 .endm
 
 service_update:
-    start_once upd_boot, upd_busy, boot_worker
+    start_once upd_boot, upd_busy, boot_worker, update_retry
 
 service_spam:
-    start_once spam_started, spam_busy, spam_boot_worker
+    start_once spam_started, spam_busy, spam_boot_worker, spam_retry
 
 service_spam_refresh:
     cmp byte ptr [ebx + spam_busy - vars], 0
@@ -59,7 +72,7 @@ service_spam_refresh:
 service_repair:
     cmp byte ptr [ebx + upd_boot - vars], 0
     je repair_skip
-    start_once repair_started, upd_busy, repair_worker
+    start_once repair_started, upd_busy, repair_worker, repair_retry
 repair_skip:
     ret
 
@@ -72,6 +85,7 @@ service_news:
     jne 2f
     cmp byte ptr [ebx + news_pending - vars], 0
     je 2f
+    retry_gate news_retry
     push esi
     push edi
     lea esi, [ebx + news_pending - vars]
@@ -89,6 +103,7 @@ service_news:
     mov byte ptr [ebx + news_pending - vars], 0
     ret
 1:
+    mov byte ptr [ebx + news_retry - vars], RETRY_PAINTS
     mov byte ptr [ebx + news_busy - vars], 0
 2:
     ret
