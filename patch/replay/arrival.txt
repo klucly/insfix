@@ -2,7 +2,7 @@ limit 10=>10
 limit 24=>24
 limit 32=>48
 limit 48=>48
-empty favorite after arrival=0
+empty favorite after arrival=1
 favorite seeded, spam arrival removed Home and blocked Play
  add(0,0) duplicate active=0 rows=1 widgets=1 visible=10/00 guard=1
  password-hidden active=0 rows=2 widgets=1 visible=10/00 guard=0

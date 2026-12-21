@@ -109,9 +109,20 @@ void arrival_tests(void) {
     assert(!mcount);
     ftab[0] = (struct favorite){fields[1], 27015, 27016, 0};
     fcount = 1;
+    /* Neither a shared IP nor a shared connection port is enough. */
+    item[0] ^= 1;
+    replay_menu(item);
+    assert(!mcount);
+    item[0] ^= 1;
+    item[4] ^= 1;
+    replay_menu(item);
+    assert(!mcount);
+    item[4] ^= 1;
     replay_seed();
     assert(mcount == 1);
     replay_menu(item);
+    assert(mcount == 1 && mtab[0].ip == fields[1] && mtab[0].port == 27015);
+    assert(mtab[0].query == 27016 && mtab[0].ping == 20 && !mtab[0].players);
     printf("empty favorite after arrival=%u\n", mcount);
     replay_seed();
     assert(mcount == 1 && mtab[0].ip == fields[1]);

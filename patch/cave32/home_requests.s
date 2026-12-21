@@ -116,6 +116,7 @@ menu_note:
     jnz mn_drop
     cmp dword ptr [ebp + 0x94], 0
     jg mn_keep
+    mov eax, [ebp + 4]             # spam_hit returned a decision, not the IP
     push esi
     push edi
     movzx edx, word ptr [ebp]
