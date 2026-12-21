@@ -40,4 +40,4 @@ Run `python3 patch/test_browser.py BrowserReplay.test_home` for [nine independen
 
 Run `python3 patch/test_browser.py BrowserReplay.test_home_cycles` to alternate 1,000 full, partial, cancelled, empty and refused refreshes in one process. The scenario changes Steam favorites, delivers late callbacks, checks prior ping restoration and verifies every accepted request is released. This tests state transitions with simulated replies. It does not measure real Steam timing or memory usage.
 
-Run `python3 patch/test_browser.py BrowserReplay.test_runtime` for the [32-bit runtime contracts](runtime.c). These cover URL commands, Steam filters with and without a version, rule values, Home output bytes, item restoration, first and repeated tags, and both panel slots.
+Run `python3 patch/test_browser.py BrowserReplay.test_runtime` for the [32-bit runtime contracts](runtime.c). These cover URL commands, Steam filters with and without a version, rule values, Home output bytes, item restoration, first and repeated tags, both panel slots, refresh actions, pump reentry, sort and cache gates, and visible-list decisions.

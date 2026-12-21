@@ -232,42 +232,29 @@ rv_scan_next:
     inc ecx
     jmp rv_scan
 rv_scanned:
-    # This refresh owns the page. Do not leave the vector Steam just filled.
-    cmp byte ptr [ebx + ping_gate - vars], 0
-    je rv_decide
-    mov eax, [ebp - 4]
-    cmp eax, [ebx + pass_list - vars]
-    je rv_fill
-rv_decide:
-    # A Multiplayer page has its own list panel. Row handles saved for Coop
-    # are indexes into that other panel. Build widgets on this panel instead
-    # of copying those indexes. The list being refreshed keeps the rows Steam
-    # is still delivering.
-    cmp dword ptr [ebp - 32], 0
-    jne rv_owned
-    cmp byte ptr [ebp - 36], 0
-    je rv_owned
-    cmp byte ptr [ebp - 44], 0
-    jne rv_foreign_leave
-    cmp byte ptr [ebx + state - vars], 1
-    jne rv_foreign_spawn
-    mov eax, [ebp - 4]
-    cmp eax, [ebx + refreshing - vars]
-    jne rv_foreign_spawn
-    # A reply that already has rows on screen keeps them. An empty list is
-    # the reopen after the clear: build the saved servers the reply has
-    # not reconfirmed. The other page's widgets are what made this look
-    # like a foreign list.
-    cmp dword ptr [ebx + responded - vars], 0
-    jle rv_foreign_spawn
+    # Ask Rust whether to rebuild, leave, spawn once, sort, or clear.
+    push dword ptr [ebp - 24]
+    push dword ptr [ebp - 20]
+    push dword ptr [ebp - 16]
+    movzx eax, byte ptr [ebp - 44]
+    push eax
+    movzx eax, byte ptr [ebp - 36]
+    push eax
+    push dword ptr [ebp - 32]
     mov eax, [ebp - 8]
-    cmp dword ptr [eax + 0xc], 0
-    jg rv_foreign_leave
-rv_foreign_spawn:
-    cmp byte ptr [ebx + cb_depth - vars], 0
-    jne rv_foreign_leave
-    cmp dword ptr [ebx + count - vars], 0
-    jle rv_foreign_leave
+    push dword ptr [eax + 0xc]
+    push dword ptr [ebp - 4]
+    push ebx
+    call rebuild_choice
+    add esp, 36
+    test eax, eax
+    jz rv_fill
+    cmp eax, 1
+    je rv_foreign_leave
+    cmp eax, 3
+    je rv_sort
+    cmp eax, 4
+    je rv_clear
     mov byte ptr [ebp - 44], 1
     call clear_page_slots
     call spawn_missing
@@ -282,30 +269,7 @@ rv_foreign_leave:
     # Leave that vector alone. The arrival pass tries again on the next one.
     mov byte ptr [ebx + arrival_kept - vars], 1
     jmp rv_pop
-rv_owned:
-    # During the reply, a row we want whose widget is not ready stays out of
-    # this rebuild. Cutting a list that already has rows would drop one
-    # until the reply ends. An empty list has nothing to drop, so the rows
-    # that are ready go back on it.
-    cmp byte ptr [ebx + state - vars], 1
-    jne rv_bound
-    mov eax, [ebp - 20]
-    cmp eax, [ebp - 16]
-    je rv_bound
-    mov eax, [ebp - 8]
-    cmp dword ptr [eax + 0xc], 0
-    jg rv_foreign_leave
-rv_bound:
-    cmp dword ptr [ebp - 16], 0
-    jg rv_fill
-    # A tab with no saved rows is an empty list. Rows we wanted to show,
-    # but whose child index no longer resolves, stay on the game's list.
-    # The end of a reply also keeps that list when no saved row resolves,
-    # because the arrival pass already dropped other playlists.
-    cmp dword ptr [ebp - 20], 0
-    jg rv_sort
-    cmp dword ptr [ebp - 24], 0
-    jne rv_sort
+rv_clear:
     mov esi, [ebp - 8]
     mov dword ptr [esi + 0xc], 0
     jmp rv_sort
@@ -536,16 +500,11 @@ ho_rec:
     call find_by_handle
     test edi, edi
     jz ho_pf_hide
-    call mode_fail
-    test eax, eax
-    jnz ho_pf_hide
-    call pass_fail
-    test eax, eax
-    jnz ho_pf_hide
-    call om_fail
-    test eax, eax
-    jnz ho_pf_hide
-    call player_fail
+    push 0
+    push 2
+    push edi
+    call row_reject
+    add esp, 12
     test eax, eax
     jnz ho_pf_hide
     call pf_bit

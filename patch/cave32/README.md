@@ -6,14 +6,16 @@ The x86 files assemble together. Keep the physical layout in data.s stable. A sa
 |---|---|---|
 | Server identity and rows | [rust/pool.rs](../rust/pool.rs), [server.rs](../rust/server.rs), pool.s, responses.s, completion.s | Look up IP and query port together. F_SEEN tracks master coverage. Pool compaction invalidates queued indices. |
 | Page and widget slots | [bindings.rs](../rust/bindings.rs) and bindings.s | Use bind_get with the owning panel. Child zero is valid. Clear only that panel on invalidation. Forget both bindings on eviction without dereferencing stale handles. |
-| Requests, pings and rules | scheduler.s and [rust/pool.rs](../rust/pool.rs) | Keep F_AWAIT separate from F_SEEN. Rebuild queued indices after compaction. Master completion preserves inflight, while ping completion recounts active entry handles. |
-| Visibility | visibility.s and rows.s | Snapshot playlist presence once per walk. Pass the decision to should_show. Only the page owning the active ping pass hides awaiting rows. |
+| Requests, pings and rules | [scheduler.rs](../rust/scheduler.rs), scheduler.s and [rust/pool.rs](../rust/pool.rs) | Keep F_AWAIT separate from F_SEEN. Rebuild queued indices after compaction. Master completion preserves inflight, while ping completion recounts active entry handles. |
+| Visibility | [filter.rs](../rust/filter.rs), [scheduler.rs](../rust/scheduler.rs), visibility.s and rows.s | Snapshot playlist presence once per walk. Pass the decision to should_show. Only the page owning the active ping pass hides awaiting rows. |
 | Cache | cache.s and [rust/cache.rs](../rust/cache.rs) | Assembly owns file handles, header, trailer and record width. Rust maps each record to the [shared row layout](../browser_row.h). Restore row data without widget pointers. Skip saves of an empty pool. |
 | Home | [rust/home.rs](../rust/home.rs), [menu.rs](../rust/menu.rs), home_requests.s and favorites.s | Match IP and connection port. Rust manages favorites, arrivals and refresh compaction. Rust decodes items, prepares filters, parses local commands and formats list rows. Assembly calls Steam, restores snapshots and writes files. |
 
 The master guard in_list stays at vars + 11. Only prepare, response, completion and the first post-reply hide pass change it. Run [browser replay](../replay/README.md) after changes to any of these boundaries.
 
-Playlist visibility and eviction share [browser_matches](../rust/filter.rs). The adapter normalizes the page and handles absent tags. Completion uses the saved request name.
+Playlist visibility and eviction share [browser_matches](../rust/filter.rs). Rust normalizes the live page, applies the missing-tag rules and reads KeyValues in game order through cdecl adapters. Construction omits the flags populated by the widget. Only a player failure marks the page-specific hide bit. Completion uses the saved request name.
+
+The scheduler owns the synchronous transitions for request start and completion, pump entry, ping eligibility, timeouts, sorting, saving and visible-vector decisions. Assembly performs the game callbacks between decisions. Rust emits `rust_offset_*` symbols for every field in the shared state prefix. The builder checks these offsets against the assembled labels. The symbols occupy no DLL space.
 
 ## Client layout and size checks
 

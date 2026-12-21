@@ -15,27 +15,14 @@ hook_vis:
 # Official and mod are not applied here. Those bytes are 0 until the row
 # exists, so they would reject every server. Preserves ebx, esi, edi, ebp.
 open_reject:
-    test dword ptr [edi + O_FLAGS], F_PL
-    jz rej_no
-    lea ecx, [edi + O_PL]
-    lea edx, [edi + O_MODE]
-    call match_show
+    push 0
+    push 1
+    push edi
+    call row_reject
+    add esp, 12
     test eax, eax
-    jz rej_yes
-    call mode_fail
-    test eax, eax
-    jnz rej_yes
-    call pass_fail
-    test eax, eax
-    jnz rej_yes
-    call player_fail
-    test eax, eax
-    jnz rej_yes
-rej_no:
-    xor eax, eax
-    ret
-rej_yes:
-    mov eax, 1
+    setnz al
+    movzx eax, al
     ret
 
 # ebx = vars, esi = gameserveritem. edi = row, or 0 when the table is full.

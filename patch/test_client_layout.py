@@ -12,6 +12,13 @@ else:
 
 
 class ClientLayoutTest(unittest.TestCase):
+    def test_scheduler_offsets_follow_native_labels(self):
+        sym = dict(vars=4096, queue=4096 + 196, cb_depth=4103, rust_offset_cb_depth=7)
+        build.check_scheduler_layout(sym)
+        sym["cb_depth"] += 1
+        with self.assertRaisesRegex(SystemExit, "cb_depth"):
+            build.check_scheduler_layout(sym)
+
     def test_absolute_pointer_is_rejected_before_linking(self):
         with tempfile.TemporaryDirectory() as tmp:
             obj = Path(tmp) / "pointer.o"

@@ -9,6 +9,7 @@ mod filter;
 mod home;
 mod menu;
 mod pool;
+mod scheduler;
 mod server;
 mod update;
 
@@ -64,6 +65,21 @@ core::arch::global_asm!(
     aligned spam_parse, 4
     aligned spam_publish, 3
     aligned spam_hit, 2
+    aligned page_match, 2
+    aligned row_reject, 3
+    aligned request_due, 1
+    aligned ping_due, 2
+    aligned request_choice, 3
+    aligned request_begin, 1
+    aligned request_result, 2
+    aligned request_end, 2
+    aligned ping_ready, 2
+    aligned ping_next, 2
+    aligned rebuild_choice, 9
+    aligned pump_begin, 1
+    aligned rules_ready, 1
+    aligned take_sort, 1
+    aligned save_due, 1
     aligned browser_matches, 3
     aligned browser_humans, 2
     aligned browser_flag_rejects, 2

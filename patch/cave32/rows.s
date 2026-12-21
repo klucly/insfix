@@ -105,154 +105,29 @@ pfb_out:
     pop ecx
     ret
 
-# edi = row, ebx = vars. eax = 1 when this page's player range rejects the
-# row. Humans are players minus bots, floored at 0, matching the game's
-# own check. No key object means the range is not applied. The names are
-# copies here: the game's string addresses move when the DLL is rebased.
-# Preserves ebx, esi, edi, ebp.
-player_fail:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    mov ecx, [ebx + list - vars]
-    test ecx, ecx
-    jz plf_ok
-    mov ecx, [ecx + 0x1dc]
-    test ecx, ecx
-    jz plf_ok
-    push 0
-    lea_va eax, s_minp
-    push eax
-    call KV_INT
-    push eax
-    push dword ptr [edi + O_BOTS]
-    push dword ptr [edi + O_PLAYERS]
-    call browser_humans
-    add esp, 8
-    pop edx
-    cmp eax, edx
-    jl plf_bad
-    mov ecx, [ebx + list - vars]
-    test ecx, ecx
-    jz plf_ok
-    mov ecx, [ecx + 0x1dc]
-    test ecx, ecx
-    jz plf_ok
-    push 0x31
-    lea_va eax, s_maxp
-    push eax
-    call KV_INT
-    push eax
-    push dword ptr [edi + O_BOTS]
-    push dword ptr [edi + O_PLAYERS]
-    call browser_humans
-    add esp, 8
-    pop edx
-    cmp eax, edx
-    jg plf_bad
-plf_ok:
-    xor eax, eax
-    jmp plf_out
-plf_bad:
-    mov eax, 1
-plf_out:
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
-    ret
+# Cdecl adapters for synchronous KeyValues reads in rust/filter.rs.
+.globl browser_keys, browser_modes, browser_int
+browser_keys:
+    call base
+    mov eax, [eax + list - vars]
+    test eax, eax
+    jz 1f
+    mov eax, [eax + 0x1dc]
+1:  ret
 
-# edi = row, ebx = vars. eax = 1 when the open page's mode list rejects the
-# row. An empty mode is not a rejection. No modes key is not a rejection.
-# A named playlist hides a mode that is missing or set to 0. Custom shows
-# a mode that is missing. Preserves ebx, esi, edi, ebp.
-mode_fail:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    cmp byte ptr [edi + O_MODE], 0
-    je mf_ok
-    mov ecx, [ebx + list - vars]
-    test ecx, ecx
-    jz mf_ok
-    mov ecx, [ecx + 0x1dc]
-    test ecx, ecx
-    jz mf_ok
-    mov esi, ecx
-    push edi
+browser_modes:
+    mov ecx, [esp + 4]
     push 0
     lea_va eax, s_modes
     push eax
     call FINDKEY
-    test eax, eax
-    jz mf_popok
-    push eax
-    push 0
-    lea_va eax, s_excl
-    push eax
-    mov ecx, esi
-    call KV_INT
-    test eax, eax
-    setz al
-    movzx edx, al
-    mov eax, [esp + 4]
-    add eax, O_MODE
-    push edx
-    push eax
-    mov ecx, [esp + 8]
-    call KV_INT
-    test eax, eax
-    jz mf_popbad
-    add esp, 8
-    jmp mf_ok
-mf_popbad:
-    add esp, 8
-    mov eax, 1
-    jmp mf_out
-mf_popok:
-    pop edi
-mf_ok:
-    xor eax, eax
-mf_out:
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
     ret
 
-# edi = row, ebx = vars. eax = 1 when passworded servers are hidden and this
-# row has a password. A missing key hides them, matching the game. Preserves
-# ebx, esi, edi, ebp.
-pass_fail:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    mov ecx, [ebx + list - vars]
-    test ecx, ecx
-    jz pw_ok
-    mov ecx, [ecx + 0x1dc]
-    test ecx, ecx
-    jz pw_ok
-    push 0
-    lea_va eax, s_pw
-    push eax
+browser_int:
+    mov ecx, [esp + 4]
+    push dword ptr [esp + 12]
+    push dword ptr [esp + 12]
     call KV_INT
-    test eax, eax
-    jnz pw_ok
-    cmp byte ptr [edi + O_PASS], 0
-    je pw_ok
-    mov eax, 1
-    jmp pw_out
-pw_ok:
-    xor eax, eax
-pw_out:
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
     ret
 
 # edi = row, edx = entry. Copies official and mod_support from the keyvalues
@@ -295,60 +170,9 @@ com_out:
     pop ebx
     ret
 
-# edi = row, ebx = vars. eax = 1 when the official or mod filter rejects the
-# row. A missing key, or a value at or below -1, does not reject. Zero shows
-# only the false servers. Any other value shows only the true ones. This does
-# not set a player-fail bit. Preserves ebx, esi, edi, ebp.
-om_fail:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    mov ecx, [ebx + list - vars]
-    test ecx, ecx
-    jz om_ok
-    mov ecx, [ecx + 0x1dc]
-    test ecx, ecx
-    jz om_ok
-    mov esi, ecx
-    push -1
-    lea_va eax, s_official
-    push eax
-    call KV_INT
-    movzx edx, byte ptr [edi + O_OFFICIAL]
-    push edx
-    push eax
-    call browser_flag_rejects
-    add esp, 8
-    test eax, eax
-    jnz om_out
-    mov ecx, esi
-    push -1
-    lea_va eax, s_mod
-    push eax
-    call KV_INT
-    movzx edx, byte ptr [edi + O_MOD]
-    push edx
-    push eax
-    call browser_flag_rejects
-    add esp, 8
-    test eax, eax
-    jnz om_out
-om_ok:
-    xor eax, eax
-om_out:
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
-    ret
-
-# edi = row, ebx = vars. Stack argument: hide rows with unknown playlists.
-# eax = 1 to show. A row with no widget on this list stays off it.
-# A passing player check does not clear the page bit. hide_outside clears a
-# stale hide once the mode, password, official, mod, and player checks all
-# pass. An official or mod reject does not set a player-fail bit.
-# Preserves ebx, esi, edi, ebp.
+# edi = row. Stack argument selects whether to hide unknown playlists.
+# The native player-fail bit belongs to the current page. A subsequent
+# hide_outside walk clears it only after all filters pass.
 should_show:
     mov ecx, [ebx + list - vars]
     test ecx, ecx
@@ -357,42 +181,18 @@ should_show:
     call bind_get
     test edx, edx
     jz sh_no
-    mov ecx, [ebx + mm - vars]
-    test ecx, ecx
-    jz sh_players
-    cmp byte ptr [ecx + 0x2d5], 0
-    jz sh_players
-    test dword ptr [edi + O_FLAGS], F_PL
-    jz sh_unknown
-    lea ecx, [edi + O_PL]
-    lea edx, [edi + O_MODE]
-    call match_show
-    test eax, eax
-    jz sh_no
-    jmp sh_players
-sh_unknown:
-    cmp dword ptr [esp + 4], 0
-    jz sh_players
-sh_no:
-    xor eax, eax
-    ret 4
-sh_players:
-    call mode_fail
-    test eax, eax
-    jnz sh_no
-    call pass_fail
-    test eax, eax
-    jnz sh_no
-    call om_fail
-    test eax, eax
-    jnz sh_no
-    call player_fail
+    push dword ptr [esp + 4]
+    push 0
+    push edi
+    call row_reject
+    add esp, 12
     test eax, eax
     jz sh_yes
+    cmp eax, 2
+    jne sh_no
     call pf_bit
-    test eax, eax
-    jz sh_no
     or dword ptr [edi + O_FLAGS], eax
+sh_no:
     xor eax, eax
     ret 4
 sh_yes:

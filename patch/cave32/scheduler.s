@@ -38,27 +38,13 @@ pump:
     push ebp
     call base
     mov ebx, eax
-    # ServerResponded and the rules callbacks run inside Steam's own
-    # message buffer. Starting another ServerRules there corrupts that
-    # buffer. The row tick is outside the callback, which is where the
-    # game itself queries the selected row.
-    cmp byte ptr [ebx + cb_depth - vars], 0
-    jne pu_out
-    cmp byte ptr [ebx + in_pump - vars], 0
-    jne pu_out
-    mov byte ptr [ebx + in_pump - vars], 1
-    # A refused reply asks for the saved rows. Paint them once the callback
-    # has returned and this page has none.
-    cmp byte ptr [ebx + need_paint - vars], 0
-    je pu_blank
-    # A pass owns this page. Painting the save would undo the blank.
-    cmp byte ptr [ebx + ping_gate - vars], 0
-    je pu_restore
-    mov eax, [ebx + list - vars]
-    cmp eax, [ebx + pass_list - vars]
-    jne pu_restore
-    mov byte ptr [ebx + need_paint - vars], 0
-    jmp pu_blank
+    push ebx
+    call pump_begin
+    add esp, 4
+    test eax, eax
+    jz pu_out
+    cmp eax, 2
+    jne pu_blank
 pu_restore:
     call restore_paint
     test eax, eax
@@ -101,15 +87,11 @@ pu_state:
     jz pu_loop
     call layout_if_due
 pu_loop:
-    # Rules and a ping share Steam's reply buffer. The memory-refresh pass
-    # owns that buffer until it finishes.
-    cmp byte ptr [ebx + ping_gate - vars], 0
-    jne pu_done
-    cmp dword ptr [ebx + inflight - vars], MAXFLY
-    jge pu_done
-    mov eax, [ebx + qhead - vars]
-    cmp eax, [ebx + qtail - vars]
-    je pu_done
+    push ebx
+    call rules_ready
+    add esp, 4
+    test eax, eax
+    jz pu_done
     # The selected row's own Think also calls ServerRules. A second query
     # at the same time corrupts Steam's reply buffer.
     call rules_busy
@@ -212,36 +194,22 @@ pu_pass_adopt:
     mov ecx, [ebx + pass_list - vars]
     call rebuild_visible
 pu_sort:
-    # Ordering on every reply is what made the rows swap for the whole pass.
-    cmp byte ptr [ebx + need_sort - vars], 0
-    je pu_save
-    cmp byte ptr [ebx + in_list - vars], 0
-    jne pu_save
-    cmp byte ptr [ebx + state - vars], 1
-    je pu_save
-    mov ecx, [ebx + list - vars]
+    push ebx
+    call take_sort
+    add esp, 4
+    mov ecx, eax
     test ecx, ecx
-    jz pu_ns_clear
-    # Clear before the sort. A ping that arrives while the rows are moving
-    # sets the flag again and is ordered on the next tick.
-    mov byte ptr [ebx + need_sort - vars], 0
+    jz pu_save
     call order_saved
     mov ecx, [ebx + list - vars]
     mov ecx, [ecx + 0x194]
     call layout_now
-    jmp pu_save
-pu_ns_clear:
-    mov byte ptr [ebx + need_sort - vars], 0
 pu_save:
-    cmp dword ptr [ebx + inflight - vars], 0
-    jne pu_clear
-    mov eax, [ebx + qhead - vars]
-    cmp eax, [ebx + qtail - vars]
-    jne pu_clear
-    cmp byte ptr [ebx + state - vars], 2
-    jne pu_clear
-    cmp byte ptr [ebx + did_save - vars], 0
-    jne pu_clear
+    push ebx
+    call save_due
+    add esp, 4
+    test eax, eax
+    jz pu_clear
     call save_cache
     mov byte ptr [ebx + did_save - vars], 1
 pu_clear:
@@ -389,28 +357,23 @@ ipi_out:
     pop ebx
     ret
 
-# eax = pointer to a curtime stamp. eax = 1 when that stamp is at least
-# ping_lim seconds old, or when gpGlobals is missing. Preserves
-# ebx, ecx, edx, esi, edi, ebp.
+# Return the current game clock to Rust without retaining a pointer to globals.
+.globl browser_time
+browser_time:
+    call globals
+    test eax, eax
+    jz 1f
+    add eax, 12
+1:  ret
+
+# eax = pointer to a curtime stamp. Preserve ecx and edx.
 timed_out:
     push ecx
     push edx
-    mov ecx, eax
-    call globals
-    test eax, eax
-    jz to_yes
-    movss xmm0, dword ptr [eax + 0xc]
-    ucomiss xmm0, dword ptr [ecx]
-    jb to_yes
-    subss xmm0, dword ptr [ecx]
-    ucomiss xmm0, dword ptr [ebx + ping_lim - vars]
-    jb to_no
-to_yes:
-    mov eax, 1
-    jmp to_out
-to_no:
-    xor eax, eax
-to_out:
+    push dword ptr [eax]
+    push ebx
+    call ping_due
+    add esp, 8
     pop edx
     pop ecx
     ret
@@ -438,27 +401,13 @@ pass_step:
     push esi
     push edi
     push ecx
-    cmp byte ptr [ebx + ping_gate - vars], 0
-    je ps_out
-    cmp dword ptr [ebx + ping_at - vars], -1
-    je ps_out
-    cmp byte ptr [ebx + state - vars], 1
-    je ps_out
-    cmp dword ptr [ebx + inflight - vars], 0
-    je ps_wait
-    lea eax, [ebx + pass_t0 - vars]
-    call timed_out
+    lea eax, [ebx + tab - vars]
+    push eax
+    push ebx
+    call ping_ready
+    add esp, 8
     test eax, eax
     jz ps_out
-    mov dword ptr [ebx + inflight - vars], 0
-    xor esi, esi
-ps_fly:
-    cmp esi, [ebx + count - vars]
-    jge ps_wait
-    imul edi, esi, ESIZE
-    and dword ptr [ebx + edi + tab - vars + O_FLAGS], 0xfffffffb
-    inc esi
-    jmp ps_fly
 ps_wait:
     mov ecx, [ebx + ping_ent - vars]
     test ecx, ecx
@@ -474,14 +423,14 @@ ps_wait:
 ps_clear:
     mov dword ptr [ebx + ping_ent - vars], 0
 ps_next:
-    mov esi, [ebx + ping_at - vars]
-    cmp esi, [ebx + count - vars]
-    jge ps_fin
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    inc dword ptr [ebx + ping_at - vars]
-    test dword ptr [edi + O_FLAGS], F_AWAIT
-    jz ps_next
+    lea eax, [ebx + tab - vars]
+    push eax
+    push ebx
+    call ping_next
+    add esp, 8
+    mov edi, eax
+    test edi, edi
+    jz ps_fin
     mov eax, [ebx + pass_list - vars]
     test eax, eax
     jz ps_next
@@ -939,24 +888,9 @@ hr_leave:
 # ebx = vars. eax = 1 unless the stamped delta is in [0, 30). Preserves
 # ebx, esi, edi, ebp.
 full_due:
-    call globals
-    test eax, eax
-    jz fdue_yes
-    cmp byte ptr [ebx + full_ok - vars], 0
-    je fdue_yes
-    movss xmm0, dword ptr [eax + 0xc]
-    ucomiss xmm0, dword ptr [ebx + full_time - vars]
-    jb fdue_yes
-    movss xmm1, xmm0
-    subss xmm1, dword ptr [ebx + full_time - vars]
-    ucomiss xmm1, dword ptr [ebx + full_gap - vars]
-    jb fdue_no
-fdue_yes:
-    mov eax, 1
-    jmp fdue_out
-fdue_no:
-    xor eax, eax
-fdue_out:
+    push ebx
+    call request_due
+    add esp, 4
     ret
 
 # ebx = vars. Mark this page's visible rows and take them off the screen.

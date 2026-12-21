@@ -473,6 +473,17 @@ def check_relocations(objects):
             raise SystemExit(f"unsupported client relocation before linking: {line}")
 
 
+def check_scheduler_layout(sym):
+    """Compare the compiler's field offsets with actual native state labels."""
+    fields = {k.removeprefix("rust_offset_"): v for k, v in sym.items()
+              if k.startswith("rust_offset_")}
+    if not fields or sym["queue"] - sym["vars"] != 196:
+        raise SystemExit("missing or resized Rust scheduler layout")
+    for name, offset in fields.items():
+        if sym.get(name) != sym["vars"] + offset:
+            raise SystemExit(f"Rust scheduler offset mismatch at {name}")
+
+
 def assemble(source_root):
     subprocess.run([sys.executable, str(source_root / "update" / "embed.py"), str(PATCH)], check=True)
     tweet = WORK / "tweetnacl.o"
@@ -526,11 +537,12 @@ def assemble(source_root):
         raise SystemExit("linked base or vars moved within its section")
     if sym.get("in_list") != data_va + 11:
         raise SystemExit("master callback guard moved")
+    check_scheduler_layout(sym)
     # browser_row.h and the SBX codec rely on these native row offsets.
     for field, offset in {
         "MMAX": 128, "FMAX": 64, "FSIZE": 12, "F_SEEN": 16,
         "MAXN": 512, "ESIZE": 252, "F_PL": 1, "O_IP": 0, "O_CPORT": 4, "O_QPORT": 6,
-        "F_QUEUED": 2, "F_FLY": 4, "O_ENTRY": 12, "O_ENTRY2": 244,
+        "F_QUEUED": 2, "F_FLY": 4, "F_AWAIT": 128, "MAXFLY": 1, "O_ENTRY": 12, "O_ENTRY2": 244,
         "O_HANDLE": 16, "O_PANEL": 20, "O_HANDLE2": 236, "O_PANEL2": 240,
         "O_FLAGS": 8, "O_PING": 24, "O_PLAYERS": 28, "O_MAXP": 32,
         "O_BOTS": 36, "O_PASS": 40, "O_OFFICIAL": 41, "O_MOD": 42,

@@ -1,62 +1,20 @@
-# --- playlist match -------------------------------------------------------
-# ecx = playlist cstring. edx = mode cstring, or 0 when the caller has no
-# mode. eax = 1 show, 0 hide. Preserves ebx, esi, edi, ebp. edx is not kept.
-# All of pvp keeps sustained, tactical, competitive, and custom. A custom
-# server whose mode is checkpoint, hunt, survival, outpost, or conquer is a
-# coop server and stays off that tab. An empty mode is not a rejection.
+# ecx = playlist, edx = optional mode. Rust strips page suffixes before
+# asking the game's comparator about an exact or union-playlist match.
 match_show:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    mov ebp, esp
-    sub esp, 96
-    mov edi, ecx
-    mov [ebp - 76], edx
-    call base
-    mov ebx, eax
-    mov eax, [ebx + mm - vars]
-    test eax, eax
-    jz ms_show
-    cmp byte ptr [eax + 0x2d5], 0
-    jz ms_show
-    cmp byte ptr [edi], 0
-    jz ms_hide
-    lea esi, [eax + 0x2d5]
-    lea edx, [ebp - 72]
-    mov ecx, 63
-ms_cp:
-    mov al, [esi]
-    cmp al, 0x23
-    je ms_z
-    mov [edx], al
-    test al, al
-    jz ms_do
-    inc esi
-    inc edx
-    dec ecx
-    jnz ms_cp
-ms_z:
-    mov byte ptr [edx], 0
-ms_do:
-    push dword ptr [ebp - 76]
-    push edi
-    lea eax, [ebp - 72]
-    push eax
-    call browser_matches
-    jmp ms_out
-ms_show:
-    mov eax, 1
-    jmp ms_out
-ms_hide:
-    xor eax, eax
-ms_out:
-    mov esp, ebp
-    pop ebp
-    pop edi
-    pop esi
-    pop ebx
+    push edx
+    push ecx
+    call page_match
+    add esp, 8
     ret
+
+.globl browser_page
+browser_page:
+    call base
+    mov eax, [eax + mm - vars]
+    test eax, eax
+    jz 1f
+    add eax, 0x2d5
+1:  ret
 
 # cdecl comparator for rust/filter.rs. Forward both arguments unchanged.
 .globl browser_compare

@@ -396,26 +396,3 @@ ws_out:
 hook_post:
     call write_status
     ret
-
-# ebx = vars. eax = 1 when a saved row has F_SEEN. Preserves esi, edi, ebp.
-any_seen:
-    push esi
-    push edi
-    xor esi, esi
-seen_loop:
-    cmp esi, [ebx + count - vars]
-    jge seen_no
-    imul edi, esi, ESIZE
-    test dword ptr [ebx + edi + tab - vars + O_FLAGS], F_SEEN
-    jnz seen_yes
-    inc esi
-    jmp seen_loop
-seen_yes:
-    mov eax, 1
-    jmp seen_out
-seen_no:
-    xor eax, eax
-seen_out:
-    pop edi
-    pop esi
-    ret

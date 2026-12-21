@@ -3,74 +3,73 @@
 # curtime, so a stored 0.0 does not skip the first request.
 .globl hook_refresh
 hook_refresh:
-    call base
     cmp byte ptr [esi + 0x2d5], 0
     je hr_go
-    cmp byte ptr [eax + state - vars], 1
-    je hr_inflight
     push ebx
+    call base
     mov ebx, eax
-    cmp dword ptr [ebx + count - vars], 0
-    jle hr_full
-    call full_due
+    push 0
+    push dword ptr [esi + 0x3e8]
+    push ebx
+    call request_choice
+    add esp, 12
+    mov ecx, esi
     test eax, eax
-    jnz hr_full
-    mov ecx, esi
-    call soft_ping
-    pop ebx
-    jmp hr_abort
-hr_full:
-    pop ebx
-    mov ecx, esi
-    call prepare
-hr_go:
-    mov ecx, [esi + 0x3e8]
-    jmp R_CLEAR
-hr_inflight:
-    # The open page is the one this request is filling. Blank it now.
-    # The walk waits until the reply leaves state 1.
-    mov ecx, [esi + 0x3e8]
-    cmp ecx, [eax + refreshing - vars]
-    jne hr_other
-    push ebx
-    mov ebx, eax
-    mov ecx, esi
+    jz hr_full
+    cmp eax, 2
+    je hr_other
     call soft_ping
     pop ebx
     jmp hr_abort
 hr_other:
-    push ebx
-    mov ecx, esi
     call ensure_page
     pop ebx
+    jmp hr_abort
+hr_full:
+    pop ebx
+    call prepare
+hr_go:
+    mov ecx, [esi + 0x3e8]
+    jmp R_CLEAR
 hr_abort:
     pop esi
     mov esp, ebp
     pop ebp
     ret
 
+# edi = page. Run the selected request and return the decision to the
+# filter/playlist hook, whose local refilter argument differs.
+edit_request:
+    push ebx
+    call base
+    mov ebx, eax
+    push 1
+    push dword ptr [edi + 0x3e8]
+    push ebx
+    call request_choice
+    add esp, 12
+    mov ecx, edi
+    cmp eax, 2
+    je 2f
+    push eax
+    test eax, eax
+    jz 1f
+    call soft_ping
+    jmp 3f
+1:  call prepare
+3:  pop eax
+2:  pop ebx
+    ret
+
 .globl hook_filter
 hook_filter:
     cmp byte ptr [edi + 0x2d5], 0
     je hf_go
-    call base
-    cmp byte ptr [eax + state - vars], 0
-    jne hf_local
-    push ebx
-    mov ebx, eax
-    cmp dword ptr [ebx + count - vars], 0
-    jle hf_full
-    call full_due
+    call edit_request
+    cmp eax, 2
+    je hf_local
     test eax, eax
-    jnz hf_full
-    mov ecx, edi
-    call soft_ping
-    pop ebx
-    jmp hf_done
-hf_full:
-    pop ebx
-    mov ecx, edi
-    call prepare
+    jnz hf_done
 hf_go:
     mov ecx, [edi + 0x3e8]
     jmp F_CLEAR
@@ -106,24 +105,11 @@ hf_done:
 hook_playlist:
     cmp byte ptr [edi + 0x2d5], 0
     je hp_go
-    call base
-    cmp byte ptr [eax + state - vars], 0
-    jne hp_local
-    push ebx
-    mov ebx, eax
-    cmp dword ptr [ebx + count - vars], 0
-    jle hp_full
-    call full_due
+    call edit_request
+    cmp eax, 2
+    je hp_local
     test eax, eax
-    jnz hp_full
-    mov ecx, edi
-    call soft_ping
-    pop ebx
-    jmp hp_done
-hp_full:
-    pop ebx
-    mov ecx, edi
-    call prepare
+    jnz hp_done
 hp_go:
     mov ecx, [edi + 0x3e8]
     jmp P_CLEAR

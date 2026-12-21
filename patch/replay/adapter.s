@@ -274,6 +274,7 @@ replay_sound_tail:
     ret
 
 .globl qhead, qtail, queue, mstage, mstage_n
+.globl in_pump, did_save, need_sort, ping_at, pass_t0
 with_base replay_kept, menu_kept
 with_base replay_compact, menu_compact_seen
 with_base replay_prune, fav_prune

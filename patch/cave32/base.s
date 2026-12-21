@@ -517,23 +517,9 @@ pr_flags:
     call stop_ping
     call load_cache
     call invalidate
-    mov byte ptr [ebx + state - vars], 1
-    mov dword ptr [ebx + responded - vars], 0
-    mov dword ptr [ebx + settled - vars], 0
-    mov dword ptr [ebx + settle_try - vars], 0
-    mov byte ptr [ebx + sort_force - vars], 0
-    mov byte ptr [ebx + spawned - vars], 0
-    mov byte ptr [ebx + dropped - vars], 0
-    mov byte ptr [ebx + did_hide - vars], 0
-    mov byte ptr [ebx + saw_row - vars], 0
-    mov byte ptr [ebx + saw_rules - vars], 0
-    mov byte ptr [ebx + did_save - vars], 0
-    mov dword ptr [ebx + lay_time - vars], 0
-    mov byte ptr [ebx + need_list - vars], 0
-    mov byte ptr [ebx + reply_swap - vars], 0
-    mov byte ptr [ebx + in_list - vars], 0
-    mov byte ptr [ebx + ping_gate - vars], 0
-    mov dword ptr [ebx + pass_list - vars], 0
+    push ebx
+    call request_begin
+    add esp, 4
     pop ebp
     pop edi
     pop esi

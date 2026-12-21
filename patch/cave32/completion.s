@@ -23,66 +23,37 @@ hook_complete:
     push ebp
     call base
     mov ebx, eax
-    mov byte ptr [ebx + in_list - vars], 0
-    # The user already blanked this page. Do not compact it and do not
-    # paint the save. The walk starts now that state is no longer 1.
-    cmp byte ptr [ebx + ping_gate - vars], 0
-    jne hc_pass
-    cmp dword ptr [ebx + responded - vars], 0
-    jle hc_empty
-    # Spam increments responded and never sets F_SEEN. Keep the pool.
-    call any_seen
+    lea eax, [ebx + tab - vars]
+    push eax
+    push ebx
+    call request_result
+    add esp, 8
+    mov edi, eax
     test eax, eax
-    jz hc_empty
+    jz hc_end
+    cmp eax, 2
+    je hc_empty
     call compact
     call save_cache
-    mov byte ptr [ebx + state - vars], 2
-    mov byte ptr [ebx + logged - vars], 0
-    mov byte ptr [ebx + need_paint - vars], 0
-    mov byte ptr [ebx + want_auto - vars], 0
-    jmp hc_end
-hc_pass:
-    mov byte ptr [ebx + state - vars], 2
-    mov byte ptr [ebx + need_paint - vars], 0
-    mov byte ptr [ebx + want_auto - vars], 0
     jmp hc_end
 hc_empty:
-    # An empty reply must not compact the saved servers away, and it does
-    # not start a ping pass.
     cmp dword ptr [ebx + count - vars], 0
     jg hc_keep
     mov byte ptr [ebx + loaded - vars], 0
     call load_cache
     cmp dword ptr [ebx + count - vars], 0
-    jle hc_none
+    jle hc_end
 hc_keep:
     mov byte ptr [ebx + state - vars], 2
     mov byte ptr [ebx + want_auto - vars], 0
     call log_saved
-    mov byte ptr [ebx + need_paint - vars], 1
-    jmp hc_end
-hc_none:
-    mov byte ptr [ebx + state - vars], 0
 hc_end:
-    # Success already wrote the file. An empty reply must not. Either way
-    # the row tick must not write it again until a rules reply learns a
-    # playlist.
-    mov byte ptr [ebx + did_save - vars], 1
-    push eax
-    call base
-    dec byte ptr [eax + cb_depth - vars]
-    pop eax
-    cmp byte ptr [ebx + need_paint - vars], 0
-    je hc_ret
-    cmp byte ptr [ebx + in_req - vars], 0
-    jne hc_ret
-    cmp byte ptr [ebx + ping_gate - vars], 0
-    je hc_restore
-    mov eax, [ebx + list - vars]
-    cmp eax, [ebx + pass_list - vars]
-    jne hc_restore
-    mov byte ptr [ebx + need_paint - vars], 0
-    jmp hc_ret
+    push edi
+    push ebx
+    call request_end
+    add esp, 8
+    test eax, eax
+    jz hc_ret
 hc_restore:
     call restore_paint
     test eax, eax

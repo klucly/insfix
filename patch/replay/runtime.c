@@ -99,7 +99,74 @@ static void items(void) {
     assert(!widget_get(&copy, 11) && widget_get(&copy, 12) == (22ull << 32) + 1);
 }
 
+extern unsigned char vars[], in_pump, did_save, need_sort, full_ok;
+extern unsigned qhead, qtail, inflight, responded;
+extern int ping_at;
+extern float pass_t0;
+extern int request_choice(void *, void *, int), pump_begin(void *), save_due(void *), rules_ready(void *);
+extern int ping_ready(void *, struct row *), rebuild_choice(void *, void *, int, int, int, int, int, int, int);
+extern struct row *ping_next(void *, struct row *);
+extern struct view *take_sort(void *);
+
+static void scheduler(void) {
+    struct view first = {0}, second = {0};
+    struct clock_data clock = {.now = 11};
+    replay_globals = &clock;
+    count = 3;
+    full_time = 10;
+    full_ok = 1;
+    assert(request_choice(vars, &first, 0) == 1);
+    assert(request_choice(vars, &first, 1) == 1);
+    clock.now = 40;
+    assert(!request_choice(vars, &first, 1));
+    state = 1;
+    list = refreshing = &first;
+    assert(request_choice(vars, &first, 0) == 1);
+    assert(request_choice(vars, &second, 0) == 2);
+    assert(request_choice(vars, &first, 1) == 2);
+    responded = 1;
+    assert(rebuild_choice(vars, list, 1, 0, 1, 0, 0, 0, 0) == 1);
+    assert(rebuild_choice(vars, list, 0, 0, 1, 0, 0, 0, 0) == 2);
+    assert(rebuild_choice(vars, list, 1, 1, 0, 0, 1, 2, 0) == 1);
+    assert(rebuild_choice(vars, list, 0, 1, 0, 0, 0, 0, 1) == 3);
+    assert(rebuild_choice(vars, list, 0, 1, 0, 0, 0, 0, 0) == 4);
+    need_sort = 1;
+    assert(!take_sort(vars) && need_sort);
+    cb_depth = 1;
+    assert(!pump_begin(vars) && !in_pump);
+    cb_depth = 0;
+    state = 2;
+    assert(take_sort(vars) == list && !need_sort);
+    ping_gate = need_paint = 1;
+    pass_list = list;
+    assert(!rebuild_choice(vars, list, 0, 0, 1, 0, 0, 0, 0));
+    assert(pump_begin(vars) == 1 && !need_paint && !pump_begin(vars));
+    in_pump = 0;
+    pass_list = &second;
+    need_paint = 1;
+    assert(pump_begin(vars) == 2);
+    inflight = 1;
+    pass_t0 = clock.now;
+    tab[0].flags = F_FLY | F_PL;
+    tab[2].flags = 128;
+    assert(!ping_ready(vars, tab) && inflight == 1);
+    clock.now += 3;
+    assert(ping_ready(vars, tab) && !inflight && tab[0].flags == F_PL);
+    assert(ping_next(vars, tab) == tab + 2 && ping_at == 3 && !ping_next(vars, tab));
+    qtail = 1;
+    assert(!rules_ready(vars));
+    ping_gate = 0;
+    assert(rules_ready(vars) && !save_due(vars));
+    qhead = 1;
+    assert(!rules_ready(vars) && save_due(vars));
+    did_save = 1;
+    assert(!save_due(vars));
+    replay_globals = NULL;
+    list = refreshing = pass_list = NULL;
+}
+
 void runtime_tests(void) {
+    scheduler();
     commands();
     line();
     items();
