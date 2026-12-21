@@ -14,3 +14,11 @@ The x86 files assemble together. Keep the physical layout in data.s stable. A sa
 The master guard in_list stays at vars + 11. Only prepare, response, completion and the first post-reply hide pass change it. Run [browser replay](../replay/README.md) after changes to any of these boundaries.
 
 Playlist visibility and eviction share [browser_matches](../browser.c). The adapter normalizes the page and handles absent tags. Completion uses the saved request name.
+
+## Client layout and size checks
+
+The linker places executable code in `.sbc`, C constants, embedded menu resources and the resolved global offset table in read-only `.sbr`, and writable state in `.sbd`. Assembly strings interleaved with state stay in `.sbd` to preserve offsets from `vars`. Only the first section has a fixed preferred address. The later addresses follow the linked sizes on 4 KiB boundaries. File offsets use 512-byte alignment.
+
+The client section report in [BYTELOG.md](../../BYTELOG.md) measures code by assembly include and linked C object. Keep a `part_<name>` label before each new code include in [cave32.s](../cave32.s). Shared constants, padding and embedded resources are reported separately. Free space before the next page describes alignment slack. Crossing that boundary moves later sections automatically.
+
+Run `python3 -B -m unittest patch.test_client_layout` to check growth, relative references and invalid layouts. The client builder checks input relocations before linking, then verifies the final PE section headers, bytes, checksum and native hook relocation behavior.

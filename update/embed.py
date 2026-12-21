@@ -84,7 +84,7 @@ def write_resources(res_h):
             row = ", ".join("0x%02x" % b for b in blob[i : i + 16])
             lines.append("    " + row + ",")
         return (
-            "static const unsigned char %s[] __attribute__((section(\".data\"))) = {\n%s\n};\n"
+            "static const unsigned char %s[] __attribute__((section(\".rodata.insfix\"))) = {\n%s\n};\n"
             % (name, "\n".join(lines))
         )
 

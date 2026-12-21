@@ -4,6 +4,11 @@ SECTIONS {
     *(.text)
     *(.text.*)
     __text_end = .;
+  }
+  . = ALIGN(0x1000);
+  .rodata (READONLY) : {
+    *(.rodata.insfix)
+    __resources_end = .;
     *(.rodata)
     *(.rodata.*)
     *(.got)

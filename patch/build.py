@@ -38,6 +38,7 @@ CODE_VA = 0x108A3000
 # ELF section, PE section, permissions and content flags.
 CLIENT_SECTIONS = (
     (".text", ".sbc", 0x60000020),
+    (".rodata", ".sbr", 0x40000040),
     (".data", ".sbd", 0xC0000040),
 )
 
@@ -415,8 +416,11 @@ def write_import_stores():
     return slots
 
 
-def size_report(sym, link_map, code_size, page_size):
-    """Use final linked offsets, including only retained C functions."""
+def size_report(sym, link_map, sections, page_size):
+    """Report final linked offsets, including only retained C functions."""
+    code_size = len(sections[".text"][1])
+    ro_va, ro = sections[".rodata"]
+    resource_size = sym["__resources_end"] - ro_va
     parts = sorted((addr, name[5:]) for name, addr in sym.items() if name.startswith("part_"))
     if parts[0][0] != CODE_VA or parts[-1][1] != "end":
         raise SystemExit("assembly size markers do not cover the code")
@@ -435,11 +439,14 @@ def size_report(sym, link_map, code_size, page_size):
         raise SystemExit("inconsistent linked size accounting")
     if padding:
         sizes.append(("linker padding", padding))
-    sizes.append(("constants, GOT and alignment", CODE_VA + code_size - sym["__text_end"]))
+    if sym["__text_end"] != CODE_VA + code_size or not 0 < resource_size < len(ro):
+        raise SystemExit("incorrect text or resource boundaries")
     return [
         f"- Code uses `{code_size}` bytes, `{align(code_size, page_size) - code_size}` bytes free "
         "before the next page. Sections grow automatically.",
-        "", "### Linked client contributions", "",
+        f"- Read-only data includes `{resource_size}` bytes of embedded resources with alignment "
+        f"and `{len(ro) - resource_size}` bytes of other constants, GOT and padding.",
+        "", "### Linked client code contributions", "",
         "| Assembly module or C object | Bytes |", "|---|---:|",
         *(f"| `{name}` | {size} |" for name, size in sizes),
         f"| Total | {sum(n for _, n in sizes)} |",
@@ -498,6 +505,9 @@ def assemble(source_root):
         if IAT.get(sym.get(slot)) != name:
             raise SystemExit(f"{slot} does not address {name}")
     sections = read_sections(elf)
+    for name in ("RES_MENU", "RES_GAME", "RES_OPT"):
+        if not sections[".rodata"][0] <= sym[name] < sym["__resources_end"]:
+            raise SystemExit(f"embedded resource outside read-only section: {name}")
     if b"sv_playlist\0" not in sections[".data"][1]:
         raise SystemExit("cave data is missing sv_playlist")
     data_va = sections[".data"][0]
@@ -692,7 +702,7 @@ def build(source_root=ROOT):
         raise SystemExit("security directory was not cleared")
     assert_rebase_keeps_hooks(body, pe, sym)
 
-    report = size_report(sym, (WORK / "client.map").read_text(), len(sections[".text"][1]), pe["sect_align"])
+    report = size_report(sym, (WORK / "client.map").read_text(), sections, pe["sect_align"])
     write_dll(OUT, PRISTINE, body)
     print(report[0])
     new_hash = hashlib.sha256(body).hexdigest()

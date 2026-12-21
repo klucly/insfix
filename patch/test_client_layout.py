@@ -1,4 +1,5 @@
 """Offline checks for the 32-bit client layout and position independence."""
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -24,8 +25,18 @@ class ClientLayoutTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         obj = Path(tmp.name) / "sample.o"
         elf = obj.with_suffix(".elf")
-        source = f".text\n.space {size}, 0x90\n.data\n.byte 1\n"
+        source = f"""
+            .text
+            .long message - .
+            .long state - .
+            .space {size - 8}, 0x90
+            .section .rodata
+            message: .byte 2
+            .data
+            state: .byte 1
+        """
         subprocess.run(["as", "--32", "-o", obj], input=source.encode(), check=True)
+        build.check_relocations([obj])
         subprocess.run(["ld", "-m", "elf_i386", "-T", build.PATCH / "cave32.ld",
                         "-o", elf, obj], check=True)
         return build.read_sections(elf)
@@ -45,11 +56,25 @@ class ClientLayoutTest(unittest.TestCase):
                 self.assertEqual(headers[0]["vsize"], size)
                 self.assertEqual(headers[1]["va"], pe["size_image"] + build.align(size, 4096))
                 self.assertEqual(headers[1]["rawptr"], 1024 + build.align(size, 512))
+                self.assertEqual(headers[2]["va"], headers[1]["va"] + 4096)
+                self.assertEqual([h["chars"] >> 29 for h in headers], [3, 2, 6])
                 self.assertEqual(image_size, headers[-1]["va"] + 4096)
                 for header, (name, _, flags) in zip(headers, build.CLIENT_SECTIONS):
                     start = header["rawptr"]
                     self.assertEqual(body[start:start + header["vsize"]], sections[name][1])
                     self.assertFalse(flags & 0x20000000 and flags & 0x80000000)
+
+    def test_cross_section_references_after_rebase(self):
+        pe = self.headers()
+        for size in (4096, 65537):
+            with self.subTest(size=size):
+                body = bytearray(1024)
+                headers, _ = build.append_sections(body, pe, self.link(size))
+                text, const, data = headers
+                for base in (pe["image"], pe["image"] + 0x657D0000):
+                    for offset, target in ((0, const), (4, data)):
+                        delta, = struct.unpack_from("<i", body, text["rawptr"] + offset)
+                        self.assertEqual(base + text["va"] + offset + delta, base + target["va"])
 
     def test_reject_overlap_or_missing_header_space(self):
         sections = self.link(100)
