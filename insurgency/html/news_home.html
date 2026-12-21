@@ -366,7 +366,8 @@ header {
 	var view = "servers";
 	var selected = "";
 	var lastSig = null;
-	var have = false;
+	var lastNews = null;
+	var lastBar = "";
 	var filter = "both";
 	var pendingFilter = "";
 	var filterReady = false;
@@ -392,8 +393,12 @@ header {
 	}
 
 	function setJoin(on) {
-		document.getElementById("join").style.display = on ? "block" : "none";
-		document.getElementById("rows").style.bottom = on ? "56px" : "0";
+		var join = document.getElementById("join");
+		var rows = document.getElementById("rows");
+		var display = on ? "block" : "none";
+		var bottom = on ? "56px" : "0px";
+		if (join.style.display !== display) join.style.display = display;
+		if (rows.style.bottom !== bottom) rows.style.bottom = bottom;
 	}
 
 	function addStar(el) {
@@ -403,6 +408,9 @@ header {
 	}
 
 	function setBar(entry) {
+		var sig = JSON.stringify([entry[0], entry[1], entry[6], entry[9]]);
+		if (sig === lastBar) return;
+		lastBar = sig;
 		var name = document.getElementById("join-name");
 		while (name.firstChild) name.removeChild(name.firstChild);
 		if (entry[9]) addStar(name);
@@ -416,6 +424,8 @@ header {
 	}
 
 	function setStatus(message) {
+		var current = document.getElementById("empty");
+		if (current && current.textContent === message) return;
 		var rows = document.getElementById("rows");
 		while (rows.firstChild) rows.removeChild(rows.firstChild);
 		var empty = document.createElement("div");
@@ -470,7 +480,6 @@ header {
 			return;
 		}
 		var raw = window.MENU_SERVERS || [];
-		have = true;
 		var sig = (window.MENU_DONE ? "1\n" : "0\n") + filter + "\n";
 		var i;
 		for (i = 0; i < raw.length; i++) sig += raw[i].join("\t") + "\n";
@@ -492,7 +501,6 @@ header {
 		});
 		var rows = document.getElementById("rows");
 		var top = rows.scrollTop;
-		while (rows.firstChild) rows.removeChild(rows.firstChild);
 		if (!list.length) {
 			var msg = "Checking servers.";
 			if (window.MENU_DONE) {
@@ -503,47 +511,67 @@ header {
 			setStatus(msg);
 			return;
 		}
+		// Reuse unchanged rows, including their click handlers. A changed
+		// record gets a fresh handler bound to the new server details.
+		var previous = {};
+		var next = [];
+		for (i = rows.children.length - 1; i >= 0; i--) {
+			var child = rows.children[i];
+			if (child.rowSig && !previous[child.rowSig]) previous[child.rowSig] = child;
+			else rows.removeChild(child);
+		}
 		var still = false;
 		for (i = 0; i < list.length; i++) {
 			var row = list[i];
 			var key = row[0] + ":" + row[1];
-			var el = document.createElement("div");
-			el.className = "row" + (key === selected ? " on" : "");
+			var rowSig = JSON.stringify(row);
+			var el = previous[rowSig];
+			if (el) delete previous[rowSig];
+			else {
+				el = makeRow(row, key, rows);
+				el.rowSig = rowSig;
+			}
 			if (key === selected) {
 				still = true;
 				setBar(row);
 			}
-			el.setAttribute("data-key", key);
-			var nameCell = cell("c-name", "");
-			if (row[9]) addStar(nameCell);
-			text(nameCell, row[6] || row[0]);
-			el.appendChild(nameCell);
-			el.appendChild(cell("c-players", row[2] + " / " + row[3]));
-			el.appendChild(cell("c-mode", row[8] || ""));
-			el.appendChild(cell("c-map", row[7] || ""));
-			el.appendChild(cell("c-ping", row[4] > 0 ? String(row[4]) : "\u2014"));
-			el.appendChild(cell("c-mods", row[5] ? "Yes" : "No"));
-			(function (entry, entryKey) {
-				el.onclick = function () {
-					selected = entryKey;
-					var kids = rows.children;
-					var n;
-					for (n = 0; n < kids.length; n++) {
-						kids[n].className = kids[n].getAttribute("data-key") === entryKey ? "row on" : "row";
-					}
-					setBar(entry);
-					setJoin(true);
-				};
-			})(row, key);
-			rows.appendChild(el);
+			next.push(el);
+		}
+		for (var stale in previous) {
+			if (previous.hasOwnProperty(stale)) rows.removeChild(previous[stale]);
+		}
+		for (i = 0; i < next.length; i++) {
+			if (rows.children[i] !== next[i]) rows.insertBefore(next[i], rows.children[i] || null);
 		}
 		rows.scrollTop = top;
-		if (!still) {
-			selected = "";
-			setJoin(false);
-		} else {
+		if (!still) selected = "";
+		setJoin(still);
+	}
+
+	function makeRow(row, key, rows) {
+		var el = document.createElement("div");
+		el.className = "row" + (key === selected ? " on" : "");
+		el.setAttribute("data-key", key);
+		var nameCell = cell("c-name", "");
+		if (row[9]) addStar(nameCell);
+		text(nameCell, row[6] || row[0]);
+		el.appendChild(nameCell);
+		el.appendChild(cell("c-players", row[2] + " / " + row[3]));
+		el.appendChild(cell("c-mode", row[8] || ""));
+		el.appendChild(cell("c-map", row[7] || ""));
+		el.appendChild(cell("c-ping", row[4] > 0 ? String(row[4]) : "\u2014"));
+		el.appendChild(cell("c-mods", row[5] ? "Yes" : "No"));
+		el.onclick = function () {
+			selected = key;
+			var kids = rows.children;
+			for (var n = 0; n < kids.length; n++) {
+				var cls = kids[n].getAttribute("data-key") === key ? "row on" : "row";
+				if (kids[n].className !== cls) kids[n].className = cls;
+			}
+			setBar(row);
 			setJoin(true);
-		}
+		};
+		return el;
 	}
 
 	function pull() {
@@ -555,7 +583,7 @@ header {
 		};
 		s.onerror = function () {
 			if (s.parentNode) s.parentNode.removeChild(s);
-			if (!window.MENU_LIVE) setStatus("Checking servers.");
+			if (!window.MENU_LIVE) render();
 		};
 		document.body.appendChild(s);
 	}
@@ -566,16 +594,15 @@ header {
 	}
 
 	function paintButton(btn, label, href, disabled) {
-		if (btn.getAttribute("data-mode") !== label) {
-			while (btn.firstChild) btn.removeChild(btn.firstChild);
-			if (label === "Updating") {
-				var icon = document.createElement("i");
-				icon.className = "fa fa-spinner fa-spin";
-				btn.appendChild(icon);
-			}
-			btn.appendChild(document.createTextNode(label));
-			btn.setAttribute("data-mode", label);
+		if (btn.getAttribute("data-mode") === label) return;
+		while (btn.firstChild) btn.removeChild(btn.firstChild);
+		if (label === "Updating") {
+			var icon = document.createElement("i");
+			icon.className = "fa fa-spinner fa-spin";
+			btn.appendChild(icon);
 		}
+		btn.appendChild(document.createTextNode(label));
+		btn.setAttribute("data-mode", label);
 		if (disabled) {
 			btn.removeAttribute("href");
 			btn.className = "tool is-disabled";
@@ -610,7 +637,8 @@ header {
 		}
 		paintButton(btn, label, href, disabled);
 		if (window.PATCH_LABEL && vcur !== window.PATCH_LABEL) setText(ver, window.PATCH_LABEL);
-		ver.style.display = (st === "same" || st === "down") ? "none" : "";
+		var display = (st === "same" || st === "down") ? "none" : "";
+		if (ver.style.display !== display) ver.style.display = display;
 	}
 
 	function pullUpdate() {
@@ -635,6 +663,7 @@ header {
 		s.src = "menu_filter.js?t=" + Date.now();
 		s.onload = function () {
 			if (s.parentNode) s.parentNode.removeChild(s);
+			var wasReady = filterReady;
 			var v = window.MENU_FILTER;
 			if (!knownFilter(v)) v = "both";
 			filterReady = true;
@@ -645,11 +674,13 @@ header {
 				render();
 				return;
 			}
+			if (wasReady && v === filter) return;
 			if (v !== filter) paintFilter(v, true);
 			render();
 		};
 		s.onerror = function () {
 			if (s.parentNode) s.parentNode.removeChild(s);
+			if (filterReady) return;
 			filterReady = true;
 			if (!pendingFilter) render();
 		};
@@ -657,12 +688,15 @@ header {
 	}
 
 	function paintNews() {
+		var raw = window.ANNOUNCEMENTS_RAW || "";
+		if (raw === lastNews) return;
+		lastNews = raw;
 		var box = document.getElementById("news-list");
 		var data = null;
 		var posts, i, post, el, h, p, title;
 		while (box.firstChild) box.removeChild(box.firstChild);
-		if (window.ANNOUNCEMENTS_RAW) {
-			try { data = JSON.parse(window.ANNOUNCEMENTS_RAW); } catch (e) { data = null; }
+		if (raw) {
+			try { data = JSON.parse(raw); } catch (e) { data = null; }
 		}
 		posts = data && data.posts;
 		if (!posts || !posts.length) {

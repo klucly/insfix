@@ -39,3 +39,15 @@ The client from bc7d0c0 (digest starting 0c9f802d80a030d8) ran in the same dispo
 The first attempt at run 5 lost focus (3.806 s startup, 255 intervals, 9.706 ms median, 53.075 ms p95). It was excluded and repeated to match the focused baseline.
 
 The median p95 increased by 0.012 ms (0.11%), below the 5% review threshold. Menu readiness came 0.524 s earlier. The baseline ran first, so cache warming and run order could explain that difference. The fixed refresh trace, timings and request counts were unchanged. These runs covered the menu only. Multiplayer, profile, voice and updater interactions still need separate live checks.
+
+## Phase 3 Home polling
+
+[Home replay](home.js) runs the inline page script in headless Firefox. Each cycle delivers all four script callbacks. The stable sample has one selected server, one announcement and an idle update button. A MutationObserver counts mutations below the app, excluding the polling script elements. The waiting sample covers one cycle before a live server list arrives.
+
+| Measurement | Before (255c9fe) | After |
+|---|---:|---:|
+| Waiting mutations | 7 | 0 |
+| App mutations in 100 unchanged cycles | 300 | 0 |
+| Elapsed ms for 100 cycles, five fresh pages | 8, 8, 10, 8, 8 | 5, 6, 6, 6, 5 |
+
+The median fell from 8 to 6 ms in Firefox 159. Timings are indicative because the samples are short. Only mutation counts are asserted. These samples exclude file reads, timer waits, game rendering and network activity. The game still polls four scripts at 500 ms intervals.

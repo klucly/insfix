@@ -43,6 +43,7 @@ async function test(page) {
         sample();
         poll();
         const waiting = sample();
+        check(el("rows").style.bottom === "0px", "waiting list height");
         window.MENU_LIVE = window.MENU_DONE = true;
         window.MENU_SERVERS = [["192.0.2.1", 27015, 2, 32, 10, 0, "Example", "map", "push", 0]];
         poll();
@@ -55,6 +56,23 @@ async function test(page) {
         const elapsed = performance.now() - start;
         const stable = sample();
         check(el("join").style.display === "block", "selection");
+        const first = el("rows").firstChild;
+        const other = ["192.0.2.2", 27015, 1, 32, 20, 0, "Other", "map", "push", 0];
+        window.MENU_SERVERS.push(other);
+        poll();
+        check(first === el("rows").firstChild && first.className === "row on", "preserve selection");
+        const second = el("rows").lastChild;
+        window.MENU_SERVERS[0][4] = 40;
+        poll();
+        check(second === el("rows").firstChild && el("rows").lastChild.className === "row on", "reorder");
+        window.MENU_SERVERS[0][9] = 1;
+        poll();
+        check(el("join-fav").getAttribute("href") === "unfav://192.0.2.1:27015", "favorite changed");
+        window.MENU_SERVERS = [other];
+        poll();
+        check(el("join").style.display === "none" && second === el("rows").firstChild, "remove selected");
+        second.click();
+        check(el("join-name").textContent === "Other", "reused handler");
         for (const [state, label, enabled] of [
             ["busy", "Updating", false], ["same", "Up to date", false],
             ["ready", "Restart to take effect", false], ["fail", "Failed", true],
@@ -84,6 +102,8 @@ async function test(page) {
     });
     assert.deepEqual(errors, []);
     console.log(result);
+    assert.equal(result.waiting, 0);
+    assert.equal(result.stable, 0);
 }
 
 (async () => {
