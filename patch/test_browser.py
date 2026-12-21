@@ -28,7 +28,8 @@ def compile_replay(work):
         if base.count(original) != 1:
             raise ValueError(f"review changed game binding: {original}")
         base = base.replace(original, fake)
-    for symbol in ("IAT_CREATE", "IAT_MODNAME", "IAT_WRITE", "IAT_READ", "IAT_CLOSE",
+    for symbol in ("IAT_LOADLIB", "IAT_GETPROC", "IAT_VALLOC", "IAT_VFREE", "IAT_GETMOD",
+                   "STATS_OBJ", "IAT_CREATE", "IAT_MODNAME", "IAT_WRITE", "IAT_READ", "IAT_CLOSE",
                    "IAT_LOG", "STEAM", "POSTRULE", "REQUEST", "R_CLEAR", "QSORT", "SETSEL", "SETPH",
                    "MALLOC", "CTOR", "ITEMCOPY", "KV_INT", "FINDKEY"):
         base, hits = re.subn(rf"(?m)^\.equ {symbol},\s*0x[0-9a-f]+$",
@@ -46,6 +47,11 @@ def compile_replay(work):
         if code.count(target) != 1:
             raise ValueError(f"review changed game continuation: {target}")
         (work / "cave32" / source).write_text(code.replace(target, stub))
+    profile = (build.PATCH / "cave32/profile.s").read_text()
+    for name in ("vm_install", "menu_begin", "fav_on_menu", "nwi_lookup"):
+        profile = profile.replace("call " + name, "call fake_" + name)
+    profile = profile.replace("jmp 0x10226ee2", "ret").replace("jmp 0x10226c6c", "pop edi\n    ret")
+    (work / "cave32/profile.s").write_text(profile)
     responses = (build.PATCH / "cave32/responses.s").read_text()
     for addr, stub, n in (("0x10240285", "replay_construct", 1), ("0x10240345", "replay_skip", 2)):
         if responses.count("jmp " + addr) != n:
@@ -65,7 +71,7 @@ def compile_replay(work):
                    cwd=work, check=True)
     subprocess.run(["gcc", "-m32", "-O2", "-Wall", "-Wextra", "-Werror", "-no-pie",
                     FIXTURES / "scenarios.c", FIXTURES / "cache.c", FIXTURES / "refresh.c",
-                    FIXTURES / "arrival.c", "adapter.o", "browser.o", "browser_cache.o",
+                    FIXTURES / "arrival.c", FIXTURES / "services.c", "adapter.o", "browser.o", "browser_cache.o",
                     "upd.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
     return work / "replay"
 
@@ -106,6 +112,9 @@ class BrowserReplay(unittest.TestCase):
 
     def test_refresh(self):
         self.check_scenario("refresh", "refresh.txt")
+
+    def test_services(self):
+        subprocess.run([self.binary, "services"], cwd=self.binary.parent, check=True, timeout=5)
 
     def test_mismatch(self):
         expected = (FIXTURES / "expected.txt").read_text()

@@ -67,9 +67,32 @@ replay_stamp:
     mov edx, [esp + 4]
     jmp stamp_now
 
-# Unrelated services must never be reached by these fixtures.
-.globl upd_go, upd_restart
-upd_go:
+.data
+fake_IAT_LOADLIB: .long service_load
+fake_IAT_GETPROC: .long service_proc
+fake_IAT_VALLOC:
+fake_IAT_VFREE:
+fake_IAT_GETMOD: .long 0
+.text
+.globl upd_boot, upd_busy, js_once, menu_pending, menu_real
+.globl replay_paint
+replay_paint:
+    push edi
+    push esi
+    mov esi, [esp + 12]
+    call hook_menu
+    pop esi
+    pop edi
+    ret
+
+.globl replay_click
+replay_click:
+    push ebx
+    call upd_click
+    pop ebx
+    ret
+
+.globl upd_restart
 upd_restart:
     ud2
 

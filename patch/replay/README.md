@@ -19,3 +19,9 @@ The host seeds master arrival flags and initial widgets. The test exercises call
 [Arrival replay](arrival.c) drives the allocation and response hooks, page bindings, saved widget creation and filter combinations. Two mock panels share a pool during a ping pass. The fixture also tests the Home favorite seed, actual spam-list publication and a blocked Play arrival. Home script writes are declined by the simulated filesystem. The original empty-favorite arrival currently drops the seeded row because the favorite lookup receives the result of the spam check as its address. The trace preserves this behavior for separate review. The refresh scenario still seeds master arrivals independently.
 
 [Performance baseline and sampling instructions](PERFORMANCE.md)
+
+## Menu services and Home
+
+The services scenario uses simulated Win32 thread creation and a manually drained queue. It runs the menu hook, late profile transition and update gates without any network access.
+
+With Node, Playwright and its Firefox runtime installed, run `node patch/replay/home.js`. Set FIREFOX to override the Playwright Firefox path. The test runs the real page with controlled script delivery and counts mutation records under the app, excluding transport script tags. Each cycle delivers all four polls synchronously. Elapsed time excludes disk access and the 500 ms waits.

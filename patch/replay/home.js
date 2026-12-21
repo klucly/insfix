@@ -1,0 +1,93 @@
+// Run the actual Home script with deterministic local script deliveries.
+const { firefox } = require("playwright");
+const path = require("node:path");
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+
+async function test(page) {
+    const html = fs.readFileSync(path.join(__dirname, "../../insurgency/html/news_home.html"), "utf8");
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/*", route => route.abort());
+    await page.setContent(html.replace('<script src="menu_servers.js"></script>', `<script>
+        window.timers = [];
+        window.setInterval = (callback, delay) => timers.push({callback, delay});
+        window.pending = {};
+        document.body.appendChild = function (script) {
+            pending[script.src.split("?")[0]] = script;
+            return script;
+        };
+    </script>`));
+    const result = await page.evaluate(() => {
+        const el = id => document.getElementById(id);
+        const check = (ok, message) => { if (!ok) throw Error(message); };
+        const seen = new MutationObserver(() => {});
+        seen.observe(el("app"), {attributes: true, childList: true, subtree: true, characterData: true});
+        const sample = () => seen.takeRecords().length;
+        function poll(fail = "") {
+            for (const timer of timers) timer.callback();
+            const scripts = Object.keys(pending).sort();
+            check(scripts.join() === "announcements.js,menu_filter.js,menu_servers.js,update_status.js", "paths");
+            for (const name of scripts) {
+                const script = pending[name];
+                delete pending[name];
+                if (name === fail) script.onerror();
+                else script.onload();
+            }
+        }
+        check(timers.length === 4 && timers.every(t => t.delay === 500), "poll intervals");
+        window.MENU_FILTER = "both";
+        window.PATCH_LABEL = "Test";
+        window.ANNOUNCEMENTS_RAW = JSON.stringify({posts: [{label: "A", text: "First"}]});
+        poll();
+        sample();
+        poll();
+        const waiting = sample();
+        window.MENU_LIVE = window.MENU_DONE = true;
+        window.MENU_SERVERS = [["192.0.2.1", 27015, 2, 32, 10, 0, "Example", "map", "push", 0]];
+        poll();
+        el("rows").firstChild.click();
+        check(el("join-go").getAttribute("href") === "connect://192.0.2.1:27015", "join");
+        check(el("join-fav").getAttribute("href") === "fav://192.0.2.1:27015", "favorite");
+        sample();
+        const start = performance.now();
+        for (let i = 0; i < 100; ++i) poll();
+        const elapsed = performance.now() - start;
+        const stable = sample();
+        check(el("join").style.display === "block", "selection");
+        for (const [state, label, enabled] of [
+            ["busy", "Updating", false], ["same", "Up to date", false],
+            ["ready", "Restart to take effect", false], ["fail", "Failed", true],
+            ["down", "Unreachable", false], ["idle", "Update", true]
+        ]) {
+            window.UPDATE_STATE = state;
+            poll();
+            const btn = el("btn-update");
+            check(btn.textContent === label, state);
+            check(btn.getAttribute("href") === (enabled ? "update://check" : null), "update link");
+            check((el("ver").style.display === "none") === ["same", "down"].includes(state), "version");
+        }
+        el("btn-filter").onclick();
+        poll();
+        check(el("join").style.display === "none" && el("empty"), "pending filter");
+        window.MENU_FILTER = "coop";
+        poll();
+        check(el("btn-filter").getAttribute("href") === "filt://pvp", "filter ack");
+        window.ANNOUNCEMENTS_RAW = "{";
+        poll();
+        check(el("news-list").textContent.includes("No announcements"), "invalid news");
+        window.ANNOUNCEMENTS_RAW = JSON.stringify({posts: [{text: "Second"}]});
+        poll();
+        poll("announcements.js");
+        check(el("news-list").textContent.includes("Second"), "news recovery");
+        return {waiting, stable, elapsed};
+    });
+    assert.deepEqual(errors, []);
+    console.log(result);
+}
+
+(async () => {
+    const browser = await firefox.launch({executablePath: process.env.FIREFOX});
+    try { await test(await browser.newPage()); }
+    finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
