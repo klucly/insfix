@@ -12,10 +12,10 @@ from pathlib import Path
 
 if __package__:
     from .build_paths import PATCH, ROOT
-    from .release_inputs import GENERATED, HOME, MANUAL, RESOURCES, fingerprint
+    from .release_inputs import BUILD_ASSETS, GENERATED, MANUAL, fingerprint
 else:
     from build_paths import PATCH, ROOT
-    from release_inputs import GENERATED, HOME, MANUAL, RESOURCES, fingerprint
+    from release_inputs import BUILD_ASSETS, GENERATED, MANUAL, fingerprint
 
 
 def main():
@@ -37,7 +37,7 @@ def main():
         parser.error("choose an output directory outside the input directories")
     env = dict(os.environ, INSFIX_PRISTINE=str(args.pristine.resolve()))
     scripts = ["build.py"]
-    assets = [HOME, *RESOURCES]
+    assets = list(BUILD_ASSETS)
     if args.models:
         env["INSFIX_MODELS"] = str(args.models.resolve())
         scripts.extend(["build_engine.py", "build_datacache.py", "build_vaudio.py"])

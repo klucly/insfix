@@ -8,6 +8,7 @@ HOME = "insurgency/html/news_home.html"
 GENERATED = ("upd_embed.h", "upd_label.inc", "res_embed.h")
 RESOURCES = tuple("insurgency/custom/insfix/resource/ui/gameui/" + name + ".res"
                   for name in ("basemodpanel", "options", "gamesettings"))
+BUILD_ASSETS = ("LICENSE", HOME, *RESOURCES)
 MANUAL = ("insurgency/custom/menu_stats/resource/ui/gameui/lobby.res",
           "insurgency/scripts/playlists/nwi/all_default_coop.playlist",
           "insurgency/scripts/playlists/nwi/all_pvp.playlist")
@@ -15,7 +16,7 @@ MANUAL = ("insurgency/custom/menu_stats/resource/ui/gameui/lobby.res",
 
 def fingerprint(root=ROOT):
     """Bind local build inputs independently of Git or any generated headers."""
-    files = [root / name for name in (HOME, *RESOURCES, "update/VERSION",
+    files = [root / name for name in (*BUILD_ASSETS, "update/VERSION",
                                        "update/common.py", "update/embed.py")]
     for path in (root / "patch").rglob("*"):
         if (path.suffix in {".s", ".inc", ".ld", ".rs", ".c", ".h", ".py"}

@@ -22,7 +22,15 @@ python3 patch/build_all.py --client-only --out /tmp/insfix-client
 python3 patch/build_all.py --models /path/to/game --out /tmp/insfix-full
 ```
 
-Both include the client, Home page, embedded resources, generated headers, logs and a local build.json receipt. The full build adds the three outer DLLs, playlists and lobby layout. Keep the folder private. It contains build metadata. The receipt detects accidental changes and assumes a trusted local build directory.
+Both include the client, Home page, embedded resources, [LICENSE](../LICENSE), generated headers, logs and a local build.json receipt. The full build adds the three outer DLLs, playlists and lobby layout. Keep the folder private. It contains build metadata. The receipt detects accidental changes and assumes a trusted local build directory.
+
+## Distribution notices
+
+Confirm permission to distribute the game files separately from the InsFix license. Include `LICENSE` in any full package and make the [account and installation warnings](../README.md) visible before download.
+
+The updater accepts a fixed set of file names. The publisher stores the complete license in the ZIP comment, which is covered by the signed manifest’s archive digest. Extraction does not copy the comment into the game. Redistributors of extracted files must reproduce the notice, conditions and disclaimer in their accompanying materials. Use a fresh build and version when changing the license because the ZIP digest changes.
+
+## Reuse a build
 
 Append `--build DIR` to either preparation command to package that snapshot without recompiling. For example, `python3 update/pipeline.py dev --build /tmp/insfix-client` and later `python3 update/pipeline.py all CHANGES.txt --build /tmp/insfix-client` reuse the same payload. Each plan requires its own signature checks. Preparation compares the build inputs, generated headers, public keys, version, resource bytes, payload hashes and DLL ledger. It reads the packaged bytes directly from the checked snapshot. Changes to build inputs require a fresh build.
 

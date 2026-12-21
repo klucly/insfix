@@ -56,6 +56,8 @@ def check(pristine, models, root):
     expected = {"bin/client.dll": verified[publish.CLIENT],
                 "html/news_home.html": verified[publish.HOME]}
     with ZipFile(BytesIO(archive)) as package:
+        if package.comment != verified["LICENSE"]:
+            raise SystemExit("update license differs from verified build")
         if package.namelist() != list(expected):
             raise SystemExit("unexpected update contents or order")
         for name, data in expected.items():

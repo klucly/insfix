@@ -1,5 +1,6 @@
 """Offline producer-to-client and interrupted promotion tests."""
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 import threading
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -25,7 +27,8 @@ class ReleaseTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.version, self.label = common.read_version()
-        self.blob = publish.archive(b"new client", b"updated HTML")
+        self.notice = (common.ROOT / "LICENSE").read_bytes()
+        self.blob = publish.archive(b"new client", b"updated HTML", self.notice)
         self.signers = selftest.test_signers()
         self.keys = [(s["pk"], s["cred"]) for s in self.signers]
         self.change(common, "UPDATE", self.root)
@@ -56,7 +59,7 @@ class ReleaseTest(unittest.TestCase):
         generated = folder / "generated"
         generated.mkdir(parents=True)
         publish.embed.main(generated)
-        for name in (publish.HOME, *publish.RESOURCES):
+        for name in publish.BUILD_ASSETS:
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_bytes((common.ROOT / name).read_bytes())
         client = folder / publish.CLIENT
@@ -179,7 +182,7 @@ class ReleaseTest(unittest.TestCase):
             sigs = {k: self.sign(data, "fake") for k, data in docs.items()}
             return publish.assets("dev", v, blob, docs, sigs, self.keys)
         a = generation(1, self.blob)
-        b = generation(2, publish.archive(b"second", b"page"))
+        b = generation(2, publish.archive(b"second", b"page", self.notice))
         pipeline.promote_dev(a)
         with self.assertRaises(SystemExit):
             pipeline.promote_dev(generation(1, b["2.zip"]))
@@ -231,7 +234,15 @@ class ReleaseTest(unittest.TestCase):
         path = self.root / "file"
         path.write_bytes(b"new client")
         os.utime(path, (100000, 100000))
-        self.assertEqual(self.blob, publish.archive(path.read_bytes(), b"updated HTML"))
+        self.assertEqual(self.blob, publish.archive(path.read_bytes(), b"updated HTML", self.notice))
+
+    def test_license_travels_with_update(self):
+        with zipfile.ZipFile(io.BytesIO(self.blob)) as package:
+            self.assertEqual(package.comment, self.notice)
+            self.assertEqual(package.namelist(), ["bin/client.dll", "html/news_home.html"])
+        for invalid in (b"", b"x" * 65536):
+            with self.assertRaisesRegex(SystemExit, "LICENSE"):
+                publish.archive(b"dll", b"page", invalid)
 
     @patch.dict(os.environ, GH_TOKEN="dummy")
     def test_github_resume(self):

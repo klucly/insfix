@@ -1,65 +1,77 @@
-# Insurgency fix
+# InsFix
 
-The Play menu asks Steam for a server list every time the playlist changes. Steam now allows only a few of those requests, so the list goes empty before a server can be picked. This drop-in is the 32-bit `client.dll` plus one loose playlist file. After that, opening the browser sends one request. Changing playlist filters that list on your machine.
+InsFix is an unofficial community patch for the **32-bit Windows version of Insurgency (2014)**. It restores server browsing when Steam limits repeated requests, brings live servers and player stats back to the main menu, and extends scoreboard mute to chat and radio. It also runs under Proton.
 
-## Install
+> [!WARNING]
+> **Installing InsFix changes game DLLs. Use it at your own risk.**
+>
+> Playing online with a modified client can result in a ban.
+>
+> Before playing online, review [Valve’s VAC guidance](https://help.steampowered.com/en/faqs/view/571A-97DA-70E9-FF74), the [Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/), and your server’s rules.
 
-Close Insurgency. In the game folder (the folder that contains `insurgency.exe`), copy this package's `insurgency` folder over the game's `insurgency` folder. That writes two paths:
-
-`insurgency/bin/client.dll`
-
-`insurgency/scripts/playlists/nwi/all_default_coop.playlist`
-
-`insurgency/scripts/playlists/nwi/all_pvp.playlist`
-
-Keep the original `client.dll` somewhere else. Steam's **Verify integrity of game files** puts the original DLL back. The playlist file is not in the game's archives, so verify leaves it in place until you delete it.
-
-Do not copy the `patch` folder into the game. Nothing else has to be installed. Python is not required. Launch options stay as they are.
-
-This file matches the public 32-bit client whose sha256 is:
-
-`10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80`
-
-The patched file's sha256 is:
-
-`510a7b229716fa4a67483d2c762cb03de04396c4f9f3d7d4b379b5877de04366`
-
-`insurgency_x64.exe` loads `insurgency/bin/x64/client.dll`. That file is not in this package. The 64-bit game is unchanged.
+InsFix is independent of Valve and New World Interactive.
 
 ## What changes
 
-The first time a playlist is opened, the game asks Steam for public Insurgency servers once. Dedicated, secure, and version filters stay. The playlist is not part of that request. A player minimum is not part of it either, so servers with nobody in them still arrive and the slider hides them until the minimum includes them.
+- **Play** shares up to 512 servers between Cooperative and Multiplayer. Switching playlists or changing filters works locally. The combined playlists are **All default coop** and **All of PvP**.
+- **Home** shows active servers, Steam favorites, announcements, and update status. The profile uses Steam totals for kills and captured objectives.
+- **Scoreboard mute** also hides a muted player’s chat and command subtitles and silences their spoken radio lines. Footsteps and weapon sounds remain audible.
+- **Settings → Game → Hide Spam Servers** filters known addresses. The client caches the list locally and can refresh it from [RogueIPs](https://content.hl2dm.org/spamfilter/RogueIPs.txt).
+- **Game fixes** include checks for caption length, entity indices, model headers, and voice codec settings, plus a file-read fallback during server joins.
 
-Each server already carries its playlist and mode in the tags Steam returns with the list (`p:nwi/coop`, `g:push`, and the same for the other playlists). Conquer shows only `p:nwi/conquer`, Coop only `p:nwi/coop`, and the other tabs use their own `nwi/...` value. The added tab All default coop shows the union of `nwi/conquer`, `nwi/coop`, `nwi/coop_hardcore`, and `nwi/coop_elite`. All of pvp shows the union of `nwi/pvp_sustained`, `nwi/pvp_tactical`, `nwi/comp`, and `custom`. A remembered tab still opens. Each of those union tabs sorts first only when that page has no remembered tab. `p:custom` is the custom tab. A server with no playlist tag stays visible until one server in the list has a tag, and is hidden after that. While servers are arriving, each new batch is already limited to the open playlist, the gamemode checkboxes, the player range, the password setting, Official Servers, and Mod Support, and it is already in the current column order. The pass at the end of the reply does not move that list. The player minimum and maximum, the gamemode checkboxes, the password setting, Official Servers, and Mod Support apply on both pages, and a server comes back when those checks pass. Official and mod support follow the game's rule: a missing value, or a value at or below -1, leaves that check off; 0 shows only the servers that fail the check; any other value shows only the servers that pass it. Column order on either page follows the ping, name, player count, mode, and map drawn on each row. A fallback ping updates the number in place and does not move the row. When those pings finish, the open page is ordered once, without changing the column or the direction. A playlist change rebuilds the list the same way. The mode column is the `g:` tag, so a restored row keeps the mode it had when it was saved.
+## Before installing
 
-Changing playlist, gamemode, or the soft filters does not ask Steam again. The player minimum and maximum are applied to the servers already on screen, including when the slider moves between zero and one. Rows are ordered by latency as they arrive, lowest ping at the top. A column click keeps that column across playlist tabs until the next Refresh. The Refresh button asks once more and returns the list to latency order. A second refresh while that request is still running does nothing.
+InsFix is provided **as is, without warranty**. Modified files or a failed update can cause crashes, prevent startup or server connections, conflict with other mods, or cause data loss. The authors and contributors disclaim liability for resulting harm, including bans and loss of access, to the extent permitted by law. The [license](LICENSE) contains the full terms.
 
-The coop page and the multiplayer page read one saved list. Opening either page builds that page's own rows from it, so the other page does not need its own Refresh. Refreshing one page does not clear the other. A reply that contains servers keeps every server already saved, including the other page's. Changing playlist still does not ask Steam again. Leaving a match and opening the browser asks once. Until that reply arrives, and if the reply has no servers, the page keeps the last list. Opening the other page after an empty refresh builds that page from the saved pool and does not start another request. Counts on a page that was not just refreshed can lag until its servers are pinged.
+Use a licensed copy of Insurgency. The patch targets `insurgency.exe`. The 64-bit executable `insurgency_x64.exe` uses different DLLs. A game update can change compatibility. Check the original DLL hashes against the `original-` entries in [SHA256SUMS.txt](SHA256SUMS.txt) for the matching revision. If they differ, stop and check the game version before replacing anything.
 
-A selected server is taller than the other rows and its layout file puts it at the top of its parent. When a tab change drops that server from the list, the row is deselected before it is hidden, so it does not stay painted over the first servers. A server that remains on the new tab stays selected.
+## Install a full build
 
-If a refresh comes back with no servers, the saved servers are put back on the page that was just cleared. That empty reply does not replace the save. Those saved servers are then pinged one at a time, and another Refresh cancels a ping that is still in flight. The console prints:
+1. Close the game. In Steam, open **Insurgency → Properties → Installed Files → Browse**. The folder containing `insurgency.exe` is the game root.
+2. Back up the files below **outside the game folder**. Record which paths were absent. Save any existing `insurgency/bin/client.dll.old` and your `insurgency/cfg/` settings too.
+3. Use a trusted full build for your game version. Copy the files below into the game root, keeping the directory structure. The source checkout omits the DLLs. The in-game update ZIP only updates an existing installation.
+4. Launch the 32-bit game. Check for the InsFix version on the main menu. If the settings row is missing after a new custom folder was created, restart once.
 
-`Server list is the saved copy (master server did not answer)`
+| Paths relative to the game root | Files and purpose |
+| --- | --- |
+| `insurgency/bin/client.dll` and `insurgency/html/news_home.html` | Client and Home page |
+| `bin/engine.dll`, `bin/datacache.dll`, `bin/vaudio_celt.dll` | Engine, model and audio fixes |
+| `insurgency/scripts/playlists/nwi/` | `all_default_coop.playlist` and `all_pvp.playlist` |
+| `insurgency/custom/menu_stats/resource/ui/gameui/lobby.res` | Profile layout |
+| `insurgency/custom/insfix/resource/ui/gameui/` | `basemodpanel.res`, `gamesettings.res` and `options.res`. The client also repairs these at startup. |
 
-The save is `insurgency/cfg/serverbrowser_cache.txt`, next to the game's other config files. The first session has no save. If Steam is already refusing requests, that first list is empty. After one successful open, later refusals still show the servers from that open.
+## Updates and server lists
 
-Quick play is separate and can still spend one request. At most 512 servers are tracked. Any beyond that are hidden while a named playlist is selected.
+At startup the client checks for signed updates and announcements. It tries local network discovery first, then GitHub. Choose **Update** to download a newer client and Home page. A previously requested update can finish on the next launch. Update the other DLLs, playlists and profile layout separately when a release changes them.
 
-Workshop and other mods are left alone. This does not replace their files. The replaced binary is `client.dll`. The playlist file is an extra script next to the game's other playlist files.
+Play can show the last saved list when Steam returns no servers. The first successful request creates `insurgency/cfg/serverbrowser_cache.txt`. A refresh within 30 seconds of a full request can ping known servers instead. If the list is empty, check your filters and try again later. Home has a separate list and can show favorites that the current Play filters exclude.
 
-## For review
+## Roll back or uninstall
 
-Run `python3 patch/test_browser.py -v` to replay synthetic browser events against the x86 assembly. See the [replay guide](patch/replay/README.md) for dependencies and coverage.
+1. Close the game. Move any pending `client.dll.new`, `news_home.html.new` and InsFix `.res.new` files out of the affected folders so a pending update cannot replace your restored files.
+2. Restore the backed-up files, putting `client.dll` back last. Remove only the InsFix files that were absent before installation. Keep unrelated mods and settings intact.
+3. To return to the stock game without a backup, use [Steam’s file verification](https://help.steampowered.com/en/faqs/view/0C48-FCBD-DA71-93EB). Check for leftover custom resources and playlists separately. Restoring files cannot reverse an account or server ban.
 
-[patch/cave32.s](patch/cave32.s) lists the client assembly files in link order. The files under [patch/cave32/](patch/cave32/) share labels and macros in one assembly unit. The builder generates the updater import stores from [upd_imports.inc](patch/upd_imports.inc), which also defines the Windows adapter’s pointer layout.
+## Build and test
 
-To build all four x86 DLLs in isolation, run `python3 patch/build_all.py --models MODEL_DIRECTORY --out NEW_DIRECTORY`. Supply the original DLLs under `pristine/` in game layout or use `--pristine DIRECTORY`. The build needs the public enrollment metadata, 32-bit build tools and a model directory containing loose models or VPKs. The output includes DLLs, generated headers and build logs. Installation and release preparation are separate steps.
+The build uses Python 3 with `cryptography`, GNU binutils, GCC multilib and Rust with the `i586-unknown-linux-gnu` target. The tested Rust version is 1.92.0. Players using a built package need none of these tools.
 
-The [client runtime](patch/rust/README.md) builds with Rust 1.92.0 (install the target with `rustup target add i586-unknown-linux-gnu`), GNU binutils and GCC multilib. The builder links a freestanding 32-bit object. Players need no Rust installation. See [replay](patch/replay/README.md) and the [C comparison](experiments/rust-browser/README.md) for validation.
+Supply original DLLs under `pristine/` in game layout and a directory containing the game’s models or VPKs. The client builder also needs the two public enrollment records read by [`load_fido_keys`](update/common.py). Those records are excluded from Git. A fresh clone can run the [offline browser tests](patch/replay/README.md) without them.
 
-`patch/build.py` rebuilds the DLL from an original `client.dll` and refuses to write it if any overwritten byte is not the expected original. `BYTELOG.md` lists every changed site, the original bytes, and the patched bytes.
+```sh
+rustup target add i586-unknown-linux-gnu
+python3 -B -m unittest discover -s patch
+python3 -B patch/build_all.py --models /path/to/insurgency2/insurgency --out ./insfix-build
+```
 
-The client has three added sections, `.sbc` (executable), `.sbr` (read-only) and `.sbd` (writable, not executable). Calls into the game are relative. The original Authenticode directory is cleared because a modified image cannot match that signature. The refresh-finished hook replaces a `push` of an absolute address. That address had one base relocation, which `build.py` turns into padding. Left in place, loading the DLL away from its preferred address rewrites the jump. A server with no `p:` tag is still asked for `sv_playlist` through the game's own rules query, one server at a time, after the list has finished loading, and not from inside a server-list or rules callback. That query waits while the selected row's own query is still running. An empty master reply puts the saved servers back on the cleared page, pings them one at a time, and does not write an empty save. A reply that contains servers keeps servers the reply did not include. It does not use the game's selected-row helper, and rules replies do not update row text unless that row is the one selected in the list. The save file is version `SBX1` (no mode) or `SBX2` (mode included). An older save still loads. Official and mod support are two bytes in the existing padding of an SBX2 record, so the file magic does not change. An empty reply still does not write the save.
+Choose a new output directory. The build leaves the installed game alone. See the [Rust runtime guide](patch/rust/README.md), [native hooks and state layout](patch/cave32/README.md), [client byte log](BYTELOG.md), and [release and recovery guide](update/RELEASES.md).
 
-While a list is opening, the last stage reached is written to `insurgency/cfg/serverbrowser_trace.txt` as one word: `request`, `row`, `complete`, `hide`, or `rules`.
+## License and forks
+
+InsFix’s original code and documentation are available under the [BSD 3-Clause License](LICENSE). You can copy, modify, sell and redistribute them. You may choose different terms for your own additions.
+
+- **Source distributions** must retain the copyright notice, conditions and disclaimer. Keep `LICENSE` in your fork.
+- **Binary distributions** must reproduce the same text in accompanying documentation or materials. Include `LICENSE` with full packages. InsFix’s two-file update ZIP carries it in the archive comment. If you distribute extracted files, include the license again.
+- **Promotion** of a fork using the copyright holder’s or contributors’ names requires their prior written permission.
+
+The license covers only rights the InsFix authors can grant. It gives no permission to redistribute Insurgency or Valve binaries, assets, or other third-party material. Check [Section 2.G of the Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/#2), game-specific terms, and any permissions you have before distributing modified game files. The bundled [TweetNaCl source](patch/vendor/tweetnacl.c) carries its own public-domain notice.

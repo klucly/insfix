@@ -17,7 +17,7 @@ import common
 import embed
 
 sys.path.insert(0, str(common.ROOT))
-from patch.release_inputs import CLIENT, GENERATED, HOME, MANUAL, RESOURCES, fingerprint
+from patch.release_inputs import BUILD_ASSETS, CLIENT, GENERATED, HOME, MANUAL, RESOURCES, fingerprint
 
 
 REQUIRED = [b"bin/client.dll", b"html/news_home.html"]
@@ -67,11 +67,16 @@ def _require_this_build(version, label):
         )
 
 
-def archive(dll, html):
+def archive(dll, html, license_text):
     if not dll or not 0 < len(html) <= 256 * 1024:
         raise SystemExit("empty client or invalid HTML size")
+    if not license_text.strip() or len(license_text) > 65535:
+        raise SystemExit("LICENSE must fit in the ZIP comment without truncation")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
+        # Existing clients reject additional file names. The signed manifest
+        # covers the ZIP comment without changing what gets installed.
+        zf.comment = license_text
         for name, data in zip(REQUIRED, (dll, html)):
             info = zipfile.ZipInfo(name.decode("ascii"), (1980, 1, 1, 0, 0, 0))
             info.create_system = 3
@@ -101,7 +106,7 @@ def checked_build(folder, full=False):
     receipt = json.loads((folder / "build.json").read_bytes())
     if receipt["inputs"] != fingerprint():
         raise SystemExit("build inputs changed, rebuild before staging")
-    names = [CLIENT, HOME, *RESOURCES, "SHA256SUMS.txt", "BYTELOG.md"]
+    names = [CLIENT, *BUILD_ASSETS, "SHA256SUMS.txt", "BYTELOG.md"]
     names.extend("generated/" + name for name in GENERATED)
     if full:
         names.extend((*MANUAL, *OUTER))
@@ -116,7 +121,7 @@ def checked_build(folder, full=False):
         for name in GENERATED:
             if (Path(tmp) / name).read_bytes() != files["generated/" + name]:
                 raise SystemExit(f"generated input differs from checkout: {name}")
-    for name in (HOME, *RESOURCES, *(MANUAL if full else ())):
+    for name in (*BUILD_ASSETS, *(MANUAL if full else ())):
         if files[name] != (common.ROOT / name).read_bytes():
             raise SystemExit(f"stale build asset: {name}")
     check_payload(files)
@@ -125,7 +130,7 @@ def checked_build(folder, full=False):
 
 def build_archive(folder):
     files = checked_build(folder)
-    return archive(files[CLIENT], files[HOME])
+    return archive(files[CLIENT], files[HOME], files["LICENSE"])
 
 
 def documents(targets, version, label, blob, news):
