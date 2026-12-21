@@ -298,3 +298,13 @@ replay_note:
     pop esi
     ret
 with_base replay_note_inner, note_item
+
+.globl replay_edit, mq_pend
+replay_edit:
+    push ebx
+    mov eax, [esp + 8]
+    mov edx, [esp + 12]
+    mov ebx, [esp + 16]
+    call fav_apply
+    pop ebx
+    ret

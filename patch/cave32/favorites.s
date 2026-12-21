@@ -155,48 +155,6 @@ mc_out:
     pop ebx
     ret
 
-# eax = ip, dx = port. esi = index, edi = row. esi = -1 when absent.
-# Preserves ebx, ebp.
-menu_lookup:
-    push ebp
-    xor esi, esi
-mlu_loop:
-    cmp esi, [ebx + mcount - vars]
-    jge mlu_none
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + mtab - vars]
-    cmp eax, [edi + O_IP]
-    jne mlu_next
-    cmp dx, [edi + O_CPORT]
-    je mlu_out
-mlu_next:
-    inc esi
-    jmp mlu_loop
-mlu_none:
-    mov esi, -1
-mlu_out:
-    pop ebp
-    ret
-
-# esi = index to drop. ebx = vars. Preserves ebx, ebp.
-menu_remove:
-    push esi
-    push edi
-    dec dword ptr [ebx + mcount - vars]
-    cmp esi, [ebx + mcount - vars]
-    je mrm_out
-    imul eax, [ebx + mcount - vars], ESIZE
-    lea esi, [ebx + eax + mtab - vars]
-    imul eax, [esp + 4], ESIZE
-    lea edi, [ebx + eax + mtab - vars]
-    mov ecx, ESIZE
-    cld
-    rep movsb
-mrm_out:
-    pop edi
-    pop esi
-    ret
-
 # eax = matchmaking vtable, ecx = interface. eax = 0 when Steam is not up.
 # Preserves ebx, esi, edi, ebp.
 mm_iface:
@@ -278,116 +236,42 @@ fl_out:
     pop esi
     ret
 
-# eax = ip, dx = connection port. esi = index, edi = ftab row.
-# esi = -1 when absent. Preserves ebx, ebp.
+# eax = IP, dx = connection port. Return the Steam favorite or null.
 fav_find:
-    push ebp
-    xor esi, esi
-ff_loop:
-    cmp esi, [ebx + fcount - vars]
-    jge ff_none
-    imul edi, esi, FSIZE
-    lea edi, [ebx + edi + ftab - vars]
-    cmp eax, [edi]
-    jne ff_next
-    cmp dx, [edi + 4]
-    je ff_out
-ff_next:
-    inc esi
-    jmp ff_loop
-ff_none:
-    mov esi, -1
-ff_out:
-    pop ebp
-    ret
-
-# eax = ip, dx = connection port. eax = 1 when that server is a favorite.
-# Preserves ebx, esi, edi, ebp.
-fav_has:
-    push esi
-    push edi
-    call fav_find
-    cmp esi, -1
-    je favh_no
-    mov eax, 1
-    jmp favh_out
-favh_no:
-    xor eax, eax
-favh_out:
-    pop edi
-    pop esi
-    ret
-
-# esi = menu or browser row. eax = 1 when it is a favorite.
-# Preserves ebx, esi, edi, ebp.
-row_fav:
-    push esi
-    push edi
     push edx
+    push eax
+    push dword ptr [ebx + fcount - vars]
+    lea eax, [ebx + ftab - vars]
+    push eax
+    call home_favorite
+    add esp, 16
+    ret
+
+# esi = menu or browser row. js_utoa needs a numeric 0 or 1.
+row_fav:
     mov eax, [esi + O_IP]
     movzx edx, word ptr [esi + O_CPORT]
-    call fav_has
-    pop edx
-    pop edi
-    pop esi
+    call fav_find
+    test eax, eax
+    setnz al
+    movzx eax, al
     ret
 
-# One empty menu row for a favorite Steam has not described yet.
-# edi = ftab row. ebx = vars. Preserves ebx, ebp.
-fav_insert:
-    push esi
-    push edi
-    cmp dword ptr [ebx + mcount - vars], MMAX
-    jge fin_out
-    mov esi, [ebx + mcount - vars]
-    imul eax, esi, ESIZE
-    lea edx, [ebx + eax + mtab - vars]
-    push edi
-    mov edi, edx
-    xor eax, eax
-    mov ecx, ESIZE
-    cld
-    rep stosb
-    pop edi
-    mov eax, [edi]
-    mov [edx + O_IP], eax
-    mov ax, [edi + 4]
-    mov [edx + O_CPORT], ax
-    mov ax, [edi + 6]
-    mov [edx + O_QPORT], ax
-    inc dword ptr [ebx + mcount - vars]
-fin_out:
-    pop edi
-    pop esi
-    ret
+# Push the common Home table arguments after any operation-specific ones.
+.macro home_tables
+    push dword ptr [ebx + fcount - vars]
+    lea eax, [ebx + ftab - vars]
+    push eax
+    lea eax, [ebx + mcount - vars]
+    push eax
+    lea eax, [ebx + mtab - vars]
+    push eax
+.endm
 
-# Put every favorite into the menu table. An address already there is left
-# alone. ebx = vars. Preserves ebx, esi, edi, ebp.
 fav_seed:
-    push esi
-    push edi
-    push ebp
-    xor ebp, ebp
-fs_loop:
-    cmp ebp, [ebx + fcount - vars]
-    jge fs_out
-    imul eax, ebp, FSIZE
-    lea edi, [ebx + eax + ftab - vars]
-    mov eax, [edi]
-    movzx edx, word ptr [edi + 4]
-    push edi
-    call menu_lookup
-    pop edi
-    cmp esi, -1
-    jne fs_next
-    call fav_insert
-fs_next:
-    inc ebp
-    jmp fs_loop
-fs_out:
-    pop ebp
-    pop edi
-    pop esi
+    home_tables
+    call home_seed
+    add esp, 16
     ret
 
 # Favorites that the browser table does not contain still go on the page.
@@ -402,22 +286,16 @@ fem_loop:
     jge fem_out
     imul edi, esi, FSIZE
     lea edi, [ebx + edi + ftab - vars]
-    xor ecx, ecx
-fem_scan:
-    cmp ecx, [ebx + count - vars]
-    jge fem_miss
-    imul eax, ecx, ESIZE
-    lea eax, [ebx + eax + tab - vars]
-    mov edx, [edi]
-    cmp edx, [eax + O_IP]
-    jne fem_step
-    mov dx, [edi + 4]
-    cmp dx, [eax + O_CPORT]
-    je fem_next
-fem_step:
-    inc ecx
-    jmp fem_scan
-fem_miss:
+    movzx eax, word ptr [edi + 4]
+    push eax
+    push dword ptr [edi]
+    push dword ptr [ebx + count - vars]
+    lea eax, [ebx + tab - vars]
+    push eax
+    call home_index
+    add esp, 16
+    cmp eax, -1
+    jne fem_next
     push esi
     push edi
     lea edi, [ebx + rowtmp - vars]
@@ -469,12 +347,18 @@ fav_apply:
     call fav_load
     cmp byte ptr [ebx + fav_cmd - vars], 0
     je fa_del
-    mov eax, [ebx + fav_hold_ip - vars]
-    movzx edx, word ptr [ebx + fav_hold_port - vars]
-    call menu_lookup
+    push dword ptr [ebx + fav_hold_port - vars]
+    push dword ptr [ebx + fav_hold_ip - vars]
+    push dword ptr [ebx + mcount - vars]
+    lea eax, [ebx + mtab - vars]
+    push eax
+    call home_index
+    add esp, 16
     movzx ecx, word ptr [ebx + fav_hold_port - vars]
-    cmp esi, -1
+    cmp eax, -1
     je fa_qok
+    imul edi, eax, ESIZE
+    lea edi, [ebx + edi + mtab - vars]
     cmp word ptr [edi + O_QPORT], 0
     je fa_qok
     movzx ecx, word ptr [edi + O_QPORT]
@@ -497,8 +381,9 @@ fa_del:
     mov eax, [ebx + fav_hold_ip - vars]
     movzx edx, word ptr [ebx + fav_hold_port - vars]
     call fav_find
-    cmp esi, -1
-    je fa_reload
+    mov edi, eax
+    test edi, edi
+    jz fa_reload
     call mm_iface
     test eax, eax
     jz fa_out
@@ -512,29 +397,13 @@ fa_del:
     call dword ptr [eax + 0xc]
 fa_reload:
     call fav_load
-    mov eax, [ebx + fav_hold_ip - vars]
-    movzx edx, word ptr [ebx + fav_hold_port - vars]
-    call menu_lookup
-    cmp byte ptr [ebx + fav_cmd - vars], 0
-    je fa_drop
-    cmp esi, -1
-    jne fa_flush
-    mov eax, [ebx + fav_hold_ip - vars]
-    movzx edx, word ptr [ebx + fav_hold_port - vars]
-    call fav_find
-    cmp esi, -1
-    je fa_flush
-    call fav_insert
-    jmp fa_flush
-fa_drop:
-    cmp esi, -1
-    je fa_flush
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + mtab - vars]
-    cmp dword ptr [edi + O_PLAYERS], 0
-    jg fa_flush
-    call menu_remove
-fa_flush:
+    movzx eax, byte ptr [ebx + fav_cmd - vars]
+    push eax
+    push dword ptr [ebx + fav_hold_port - vars]
+    push dword ptr [ebx + fav_hold_ip - vars]
+    home_tables
+    call home_edit
+    add esp, 28
     call menu_flush
 fa_out:
     pop ebp
@@ -545,32 +414,9 @@ fa_out:
 # Drop menu rows that are on the page only because they were favorites.
 # ebx = vars. Preserves ebx, esi, edi, ebp.
 fav_prune:
-    push esi
-    push edi
-    push ebp
-    mov esi, [ebx + mcount - vars]
-fpr_loop:
-    test esi, esi
-    jz fpr_out
-    dec esi
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + mtab - vars]
-    cmp dword ptr [edi + O_PLAYERS], 0
-    jg fpr_loop
-    mov eax, [edi + O_IP]
-    movzx edx, word ptr [edi + O_CPORT]
-    call fav_has
-    test eax, eax
-    jnz fpr_loop
-    call menu_remove
-    cmp esi, [ebx + mcount - vars]
-    jae fpr_loop
-    inc esi
-    jmp fpr_loop
-fpr_out:
-    pop ebp
-    pop edi
-    pop esi
+    home_tables
+    call home_prune
+    add esp, 16
     ret
 
 # Read Steam favorites again and rewrite the menu file from the menu table.

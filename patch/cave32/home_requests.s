@@ -104,44 +104,28 @@ menu_note:
     movzx edx, word ptr [ebp]
     test dx, dx
     jz mn_out
-    push eax
-    call menu_lookup
-    pop eax
     lea_va ecx, spam_state
     push ecx
     push eax
     call spam_hit
     add esp, 8
-    test eax, eax
-    jnz mn_drop
-    cmp dword ptr [ebp + 0x94], 0
-    jg mn_keep
-    mov eax, [ebp + 4]             # spam_hit returned a decision, not the IP
-    push esi
-    push edi
-    movzx edx, word ptr [ebp]
-    call fav_has
-    pop edi
-    pop esi
-    test eax, eax
-    jz mn_empty
-mn_keep:
-    cmp esi, -1
-    jne mn_fill
-    cmp dword ptr [ebx + mcount - vars], MMAX
-    jge mn_out
     mov esi, [ebx + mcount - vars]
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + mtab - vars]
-    push edi
-    xor eax, eax
-mn_z:
-    mov byte ptr [edi + eax], 0
-    inc eax
-    cmp eax, ESIZE
-    jb mn_z
-    pop edi
-    inc dword ptr [ebx + mcount - vars]
+    movzx ecx, byte ptr [ebx + mq_pend - vars]
+    push ecx
+    push eax
+    push dword ptr [ebp + 0x94]
+    movzx edx, word ptr [ebp]
+    push edx
+    push dword ptr [ebp + 4]
+    home_tables
+    call home_arrival
+    add esp, 36
+    mov edi, eax
+    test edi, edi
+    jnz mn_fill
+    cmp esi, [ebx + mcount - vars]
+    je mn_out
+    jmp mn_flush
 mn_fill:
     mov ax, [ebp]
     mov [edi + O_CPORT], ax
@@ -181,17 +165,7 @@ mn_fill:
     # A refresh publishes this row once the bit is set. The finish drops
     # rows that never got it. The first query never compacts on it.
     or dword ptr [edi + O_FLAGS], F_SEEN
-    call menu_flush
-    jmp mn_out
-mn_empty:
-mn_drop:
-    cmp esi, -1
-    je mn_out
-    # A refresh still has the saved row. Deleting it here is what cleared
-    # the page before the reply could confirm the server.
-    cmp byte ptr [ebx + mq_pend - vars], 0
-    jne mn_out
-    call menu_remove
+mn_flush:
     call menu_flush
 mn_out:
     pop ebp
@@ -551,86 +525,23 @@ rad_leave:
 # ebx = vars. eax = 1 when a server from the refresh snapshot is back in
 # the menu table and this reply marked it. Preserves ebx, esi, edi, ebp.
 menu_kept:
-    push esi
-    push edi
-    push ebp
-    xor ebp, ebp
-mk_loop:
-    cmp ebp, [ebx + mstage_n - vars]
-    jge mk_no
-    imul edi, ebp, ESIZE
-    lea edi, [ebx + edi + mstage - vars]
-    mov eax, [edi + O_IP]
-    movzx edx, word ptr [edi + O_CPORT]
-    call menu_lookup
-    cmp esi, -1
-    je mk_next
-    test dword ptr [edi + O_FLAGS], F_SEEN
-    jnz mk_yes
-mk_next:
-    inc ebp
-    jmp mk_loop
-mk_yes:
-    mov eax, 1
-    jmp mk_done
-mk_no:
-    xor eax, eax
-mk_done:
-    pop ebp
-    pop edi
-    pop esi
+    push dword ptr [ebx + mstage_n - vars]
+    lea eax, [ebx + mstage - vars]
+    push eax
+    push dword ptr [ebx + mcount - vars]
+    lea eax, [ebx + mtab - vars]
+    push eax
+    call home_kept
+    add esp, 16
     ret
 
-# ebx = vars. A refresh that kept at least one row drops the rows this
-# answer did not include. No kept row leaves the previous table alone.
-# Preserves ebx, esi, edi, ebp.
 menu_compact_seen:
-    push esi
-    push edi
-    push ebp
-    xor esi, esi
-mcs_any:
-    cmp esi, [ebx + mcount - vars]
-    jge mcs_out
-    imul edi, esi, ESIZE
-    test dword ptr [ebx + edi + mtab - vars + O_FLAGS], F_SEEN
-    jnz mcs_pack
-    inc esi
-    jmp mcs_any
-mcs_pack:
-    xor esi, esi
-    xor ebp, ebp
-mcs_loop:
-    cmp esi, [ebx + mcount - vars]
-    jge mcs_done
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + mtab - vars]
-    test dword ptr [edi + O_FLAGS], F_SEEN
-    jz mcs_step
-    cmp ebp, esi
-    je mcs_held
-    push esi
-    mov esi, edi
-    mov ecx, ESIZE
-    imul eax, ebp, ESIZE
-    lea edi, [ebx + eax + mtab - vars]
-    cld
-    rep movsb
-    pop esi
-mcs_held:
-    imul edi, ebp, ESIZE
-    lea edi, [ebx + edi + mtab - vars]
-    and dword ptr [edi + O_FLAGS], 0xffffffef
-    inc ebp
-mcs_step:
-    inc esi
-    jmp mcs_loop
-mcs_done:
-    mov [ebx + mcount - vars], ebp
-mcs_out:
-    pop ebp
-    pop edi
-    pop esi
+    push dword ptr [ebx + mcount - vars]
+    lea eax, [ebx + mtab - vars]
+    push eax
+    call home_compact
+    add esp, 8
+    mov [ebx + mcount - vars], eax
     ret
 
 # ebx = vars. Copy the published menu table aside. A cancelled refresh

@@ -387,7 +387,7 @@ def read_imports(data, pe):
     return found
 
 
-BROWSER_SOURCES = ("browser.c", "browser_cache.c", "browser_pool.c")
+BROWSER_SOURCES = ("browser.c", "browser_cache.c", "browser_pool.c", "browser_home.c")
 
 CC = [
     "gcc", "-m32", "-Os", "-fPIC",
@@ -519,6 +519,7 @@ def assemble(source_root):
         raise SystemExit("master callback guard moved")
     # browser_row.h and the SBX codec rely on these native row offsets.
     for field, offset in {
+        "MMAX": 128, "FSIZE": 12, "F_SEEN": 16,
         "MAXN": 512, "ESIZE": 252, "F_PL": 1, "O_IP": 0, "O_CPORT": 4, "O_QPORT": 6,
         "F_QUEUED": 2, "F_FLY": 4, "O_ENTRY": 12, "O_ENTRY2": 244,
         "O_FLAGS": 8, "O_PING": 24, "O_PLAYERS": 28, "O_MAXP": 32,

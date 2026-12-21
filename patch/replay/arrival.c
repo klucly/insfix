@@ -4,7 +4,7 @@
 extern struct spam_state spam_state;
 extern unsigned fcount, mcount, responded;
 extern struct row mtab[];
-extern struct favorite { unsigned ip; unsigned short port, query; unsigned time; } ftab[];
+extern struct favorite ftab[];
 extern int replay_arrival(void *);
 extern void replay_record(void *, void *, int *, struct view *);
 extern void replay_seed(void);

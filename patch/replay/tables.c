@@ -73,8 +73,93 @@ static void home(void) {
     assert(mcount == 1 && mtab[0].players == 3);
 }
 
+/* Fake only Steam's four favorites methods. Run fav_apply and its reread. */
+extern void *fake_STEAM;
+extern void replay_edit(unsigned ip, unsigned port, int add);
+extern void replay_menu(void *);
+extern unsigned char mq_pend;
+static struct favorite saved;
+static unsigned present;
+
+static int METHOD total(void *self) {
+    assert(self);
+    return present;
+}
+
+static int METHOD read_favorite(void *self, int index, unsigned *app, unsigned *ip,
+                                unsigned short *port, unsigned short *query,
+                                unsigned *flags, unsigned *time) {
+    assert(self && index == 0 && present);
+    *app = saved.app;
+    *ip = saved.ip;
+    *port = saved.port;
+    *query = saved.query;
+    *flags = 1;
+    *time = 0;
+    return 1;
+}
+
+static int METHOD add_favorite(void *self, unsigned app, unsigned ip, unsigned port,
+                               unsigned query, unsigned flags, unsigned time) {
+    assert(self && !present && flags == 1 && !time && app == 222880);
+    saved = (struct favorite){ip, port, query, app};
+    present = 1;
+    return 0;
+}
+
+static int METHOD remove_favorite(void *self, unsigned app, unsigned ip, unsigned port,
+                                  unsigned query, unsigned flags) {
+    assert(self && present && flags == 1 && app == saved.app && ip == saved.ip);
+    assert(port == saved.port && query == saved.query);
+    present = 0;
+    return 1;
+}
+
+static void edits(void) {
+    void *methods[] = {total, read_favorite, add_favorite, remove_favorite};
+    void **interface = methods;
+    void *context[8] = {[4] = &interface};
+    void *original = fake_STEAM;
+    fake_STEAM = context;
+    unsigned ip = 0xc0000201;
+    mcount = 0;
+    replay_edit(ip, 27015, 1);
+    assert(present && mcount == 1 && mtab[0].query == 27015);
+    replay_edit(ip, 27015, 0);
+    assert(!present && !mcount);
+
+    unsigned item[96] = {0x69886987, ip, 20, [0x94 / 4] = 2};
+    replay_menu(item);
+    assert(mcount == 1 && mtab[0].players == 2);
+    replay_edit(ip, 27015, 1);
+    assert(present && saved.query == 27016 && mcount == 1);
+    replay_edit(ip, 27015, 0);
+    assert(!present && mcount == 1 && mtab[0].players == 2);
+    item[0x94 / 4] = 0;
+    mq_pend = 1;
+    replay_menu(item);
+    assert(mcount == 1 && mtab[0].players == 2);
+    mq_pend = 0;
+    replay_menu(item);
+    assert(!mcount);
+    /* A full menu can update a known server but cannot seed another. */
+    mcount = HOME_CAPACITY;
+    for (unsigned i = 0; i < mcount; ++i)
+        mtab[i] = (struct row){.ip = ip, .port = 27015 + i};
+    item[0x94 / 4] = 5;
+    replay_menu(item);
+    assert(mcount == HOME_CAPACITY && mtab[0].players == 5);
+    item[1]++;
+    replay_menu(item);
+    assert(mcount == HOME_CAPACITY && mtab[0].ip == ip);
+    replay_edit(ip + 1, 27015, 1);
+    assert(present && mcount == HOME_CAPACITY);
+    fake_STEAM = original;
+}
+
 void table_tests(void) {
     pool();
     rules();
     home();
+    edits();
 }

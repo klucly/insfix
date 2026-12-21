@@ -9,7 +9,7 @@ The x86 files assemble together. Keep the physical layout in data.s stable. A sa
 | Requests, pings and rules | scheduler.s and [browser_pool.c](../browser_pool.c) | Keep F_AWAIT separate from F_SEEN. Rebuild queued indices after compaction. Master completion preserves inflight, while ping completion recounts active entry handles. |
 | Visibility | visibility.s and rows.s | Snapshot playlist presence once per walk. Pass the decision to should_show. Only the page owning the active ping pass hides awaiting rows. |
 | Cache | cache.s and [browser_cache.c](../browser_cache.c) | Assembly owns file handles, header, trailer and record width. C maps each record to the [shared row layout](../browser_row.h). Restore row data without widget pointers. Skip saves of an empty pool. |
-| Home | home_requests.s and favorites.s | Maintain the independent menu table and favorite data. Home inclusion differs from Play filtering. |
+| Home | [browser_home.c](../browser_home.c), home_requests.s and favorites.s | Match IP and connection port. C manages favorites, arrivals and refresh compaction. Assembly reads Steam items, restores snapshots and publishes the list. |
 
 The master guard in_list stays at vars + 11. Only prepare, response, completion and the first post-reply hide pass change it. Run [browser replay](../replay/README.md) after changes to any of these boundaries.
 
