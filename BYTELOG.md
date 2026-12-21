@@ -11,6 +11,46 @@ Caption command copies are bounded in this same cave.
 - SizeOfImage `0x8ec000` checksum `0x7affab`
 - Authenticode directory cleared. The original signature cannot cover a patched image.
 
+- Code capacity used `55628` of `65535` bytes, `9907` remaining
+
+### Linked client contributions
+
+| Assembly module or C object | Bytes |
+|---|---:|
+| `base.s` | 1288 |
+| `bindings.s` | 500 |
+| `pool.s` | 85 |
+| `playlist.s` | 589 |
+| `scheduler.s` | 3344 |
+| `requests.s` | 966 |
+| `rows.s` | 1952 |
+| `visibility.s` | 2455 |
+| `responses.s` | 1754 |
+| `callbacks.s` | 1156 |
+| `completion.s` | 540 |
+| `cache.s` | 921 |
+| `home_script.s` | 1250 |
+| `spawn.s` | 460 |
+| `favorites.s` | 1862 |
+| `updater.s` | 906 |
+| `home_requests.s` | 2596 |
+| `services.s` | 506 |
+| `profile.s` | 736 |
+| `mute.s` | 687 |
+| `options.s` | 1494 |
+| `caption.s` | 236 |
+| `browser.o` | 465 |
+| `browser_cache.o` | 343 |
+| `sha256.o` | 993 |
+| `upd_mem.o` | 167 |
+| `upd.o` | 9107 |
+| `upd_win.o` | 6452 |
+| `ed25519.o` | 5577 |
+| `constants, GOT and alignment` | 6241 |
+| Total | 55628 |
+
+### Hook changes
+
 Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with `90`.
 
 - `0x102245b2` nop hasplayers master key

@@ -3,6 +3,7 @@ SECTIONS {
   .text : {
     *(.text)
     *(.text.*)
+    __text_end = .;
     *(.rodata)
     *(.rodata.*)
     *(.got)

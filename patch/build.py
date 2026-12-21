@@ -412,6 +412,36 @@ def write_import_stores():
     return slots
 
 
+def size_report(sym, link_map, code_size):
+    """Use final linked offsets, including only retained C functions."""
+    parts = sorted((addr, name[5:]) for name, addr in sym.items() if name.startswith("part_"))
+    if parts[0][0] != CODE_VA or parts[-1][1] != "end":
+        raise SystemExit("assembly size markers do not cover the code")
+    sizes = [(name + ".s", end - start)
+             for (start, name), (end, _) in zip(parts, parts[1:])]
+    # GNU ld wraps long input section names onto a separate line.
+    objects = {}
+    for addr, size, obj in re.findall(
+            r"^ \.text(?:\.\S+)?\s+(0x[\da-f]+)\s+(0x[\da-f]+) (.+\.o)$", link_map, re.M):
+        if parts[-1][0] <= int(addr, 16) < sym["__text_end"] and int(size, 16):
+            name = Path(obj).name
+            objects[name] = objects.get(name, 0) + int(size, 16)
+    sizes.extend(objects.items())
+    padding = sym["__text_end"] - CODE_VA - sum(n for _, n in sizes)
+    if not objects or padding < 0:
+        raise SystemExit("inconsistent linked size accounting")
+    if padding:
+        sizes.append(("linker padding", padding))
+    sizes.append(("constants, GOT and alignment", CODE_VA + code_size - sym["__text_end"]))
+    return [
+        f"- Code capacity used `{code_size}` of `{CODE_SPAN - 1}` bytes, `{CODE_SPAN - 1 - code_size}` remaining",
+        "", "### Linked client contributions", "",
+        "| Assembly module or C object | Bytes |", "|---|---:|",
+        *(f"| `{name}` | {size} |" for name, size in sizes),
+        f"| Total | {sum(n for _, n in sizes)} |",
+    ]
+
+
 def assemble(source_root):
     subprocess.run([sys.executable, str(source_root / "update" / "embed.py"), str(PATCH)], check=True)
     tweet = WORK / "tweetnacl.o"
@@ -435,7 +465,7 @@ def assemble(source_root):
                    cwd=WORK, check=True)
     run([
         "ld", "-m", "elf_i386",
-        "-T", str(PATCH / "cave32.ld"),
+        "-T", str(PATCH / "cave32.ld"), "-Map", str(WORK / "client.map"),
         "-o", str(elf), str(obj), *objs, str(ed),
     ])
     reloc = subprocess.run(["objdump", "-r", str(elf)], check=True, capture_output=True, text=True)
@@ -623,8 +653,9 @@ def build(source_root=ROOT):
         raise SystemExit("security directory was not cleared")
     assert_rebase_keeps_hooks(body, pe, sym)
 
+    report = size_report(sym, (WORK / "client.map").read_text(), len(code))
     write_dll(OUT, PRISTINE, body)
-
+    print(report[0])
     new_hash = hashlib.sha256(body).hexdigest()
     bytelog = ROOT / "BYTELOG.md"
     marker = "\n<!-- bounds -->\n"
@@ -646,6 +677,8 @@ def build(source_root=ROOT):
                 f"- SizeOfImage `{size_image:#x}` checksum `{patched['checksum']:#x}`",
                 "- Authenticode directory cleared. The original signature cannot cover a patched image.",
                 "",
+                *report,
+                "", "### Hook changes", "",
                 "Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with `90`.",
                 "",
                 *log_lines,
