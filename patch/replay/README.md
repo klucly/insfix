@@ -25,3 +25,7 @@ The host seeds master arrival flags and initial widgets. The test exercises call
 The services scenario uses simulated Win32 thread creation and a manually drained queue. It runs the menu hook, late profile transition and update gates without any network access.
 
 With Node, Playwright and its Firefox runtime installed, run `node patch/replay/home.js`. Set FIREFOX to override the Playwright Firefox path. The test runs the real page with controlled script delivery and counts mutation records under the app, excluding transport script tags. Each cycle delivers all four polls synchronously. Elapsed time excludes disk access and the 500 ms waits.
+
+## Scoreboard mute
+
+Run `python3 patch/test_browser.py BrowserReplay.test_mute` to exercise the production chat and sound hooks with a simulated voice object and block list. [The fixture](mute.c) counts calls through to the game before, during and after a mute. It checks both path separators, other players, server messages, footsteps, gunfire and unavailable voice state. This replay does not install the engine hook, render a scoreboard or play audio.

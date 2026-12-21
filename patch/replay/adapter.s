@@ -260,3 +260,15 @@ replay_rebuild:
 with_base replay_spawn, spawn_missing
 with_base replay_apply, apply_saved
 with_base replay_seed, fav_seed
+
+# Both original game continuations start just after the frame setup.
+.text
+.globl snd_cont, replay_sound_tail
+replay_chat_tail:
+    inc dword ptr [printed]
+    leave
+    ret
+replay_sound_tail:
+    inc dword ptr [played]
+    leave
+    ret
