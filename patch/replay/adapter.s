@@ -272,3 +272,29 @@ replay_sound_tail:
     inc dword ptr [played]
     leave
     ret
+
+.globl qhead, qtail, queue, mstage, mstage_n
+with_base replay_kept, menu_kept
+with_base replay_compact, menu_compact_seen
+with_base replay_prune, fav_prune
+
+.globl replay_requeue, replay_note
+replay_requeue:
+    push esi
+    push edi
+    call replay_requeue_inner
+    pop edi
+    pop esi
+    ret
+with_base replay_requeue_inner, rules_requeue
+
+replay_note:
+    push esi
+    push edi
+    mov esi, [esp + 12]
+    call replay_note_inner
+    mov eax, edi
+    pop edi
+    pop esi
+    ret
+with_base replay_note_inner, note_item

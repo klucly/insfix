@@ -81,7 +81,7 @@ def compile_replay(work):
     subprocess.run(["gcc", "-m32", "-O2", "-Wall", "-Wextra", "-Werror", "-no-pie",
                     FIXTURES / "scenarios.c", FIXTURES / "cache.c", FIXTURES / "refresh.c",
                     FIXTURES / "arrival.c", FIXTURES / "services.c", FIXTURES / "mute.c",
-                    "adapter.o", "browser.o", "browser_cache.o",
+                    FIXTURES / "tables.c", "adapter.o", "browser.o", "browser_cache.o",
                     "upd.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
     return work / "replay"
 
@@ -125,6 +125,9 @@ class BrowserReplay(unittest.TestCase):
 
     def test_services(self):
         subprocess.run([self.binary, "services"], cwd=self.binary.parent, check=True, timeout=5)
+
+    def test_tables(self):
+        subprocess.run([self.binary, "tables"], cwd=self.binary.parent, check=True, timeout=5)
 
     def test_mute(self):
         subprocess.run([self.binary, "mute"], cwd=self.binary.parent, check=True, timeout=5)

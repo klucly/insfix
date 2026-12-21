@@ -29,3 +29,5 @@ With Node, Playwright and its Firefox runtime installed, run `node patch/replay/
 ## Scoreboard mute
 
 Run `python3 patch/test_browser.py BrowserReplay.test_mute` to exercise the production chat and sound hooks with a simulated voice object and block list. [The fixture](mute.c) counts calls through to the game before, during and after a mute. It checks both path separators, other players, server messages, footsteps, gunfire and unavailable voice state. This replay does not install the engine hook, render a scoreboard or play audio.
+
+[Table tests](tables.c) exercise the Play pool, rules queue and Home refresh through the assembly entry points. They pin the behavior at bad83d4, including distinct port keys, reuse at capacity, preservation of widget bindings, queue wraparound and saturation, compaction order and empty replies. Run `python3 patch/test_browser.py BrowserReplay.test_tables`.
