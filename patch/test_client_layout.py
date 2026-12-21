@@ -18,3 +18,44 @@ class ClientLayoutTest(unittest.TestCase):
                            check=True)
             with self.assertRaisesRegex(SystemExit, "R_386_32"):
                 build.check_relocations([obj])
+
+    def link(self, size):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        obj = Path(tmp.name) / "sample.o"
+        elf = obj.with_suffix(".elf")
+        source = f".text\n.space {size}, 0x90\n.data\n.byte 1\n"
+        subprocess.run(["as", "--32", "-o", obj], input=source.encode(), check=True)
+        subprocess.run(["ld", "-m", "elf_i386", "-T", build.PATCH / "cave32.ld",
+                        "-o", elf, obj], check=True)
+        return build.read_sections(elf)
+
+    def headers(self):
+        return dict(nsec=5, sec=512, size_headers=1024, file_align=512, sect_align=4096,
+                    image=build.IMAGE_BASE, size_image=build.CODE_VA - build.IMAGE_BASE,
+                    opt=128, coff=108)
+
+    def test_link_and_append_past_old_limit(self):
+        for size in (65535, 65536, 65537):
+            with self.subTest(size=size):
+                sections = self.link(size)
+                body = bytearray(1024)
+                pe = self.headers()
+                headers, image_size = build.append_sections(body, pe, sections)
+                self.assertEqual(headers[0]["vsize"], size)
+                self.assertEqual(headers[1]["va"], pe["size_image"] + build.align(size, 4096))
+                self.assertEqual(headers[1]["rawptr"], 1024 + build.align(size, 512))
+                self.assertEqual(image_size, headers[-1]["va"] + 4096)
+                for header, (name, _, flags) in zip(headers, build.CLIENT_SECTIONS):
+                    start = header["rawptr"]
+                    self.assertEqual(body[start:start + header["vsize"]], sections[name][1])
+                    self.assertFalse(flags & 0x20000000 and flags & 0x80000000)
+
+    def test_reject_overlap_or_missing_header_space(self):
+        sections = self.link(100)
+        pe = self.headers()
+        with self.assertRaisesRegex(SystemExit, "no room"):
+            build.append_sections(bytearray(1024), dict(pe, size_headers=712), sections)
+        sections[".data"] = (build.CODE_VA, b"overlap")
+        with self.assertRaisesRegex(SystemExit, "unexpected address"):
+            build.append_sections(bytearray(1024), pe, sections)

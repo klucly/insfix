@@ -35,8 +35,11 @@ WORK = Path(_scratch.name)
 
 IMAGE_BASE = 0x10000000
 CODE_VA = 0x108A3000
-DATA_VA = 0x108B3000
-CODE_SPAN = 0x10000
+# ELF section, PE section, permissions and content flags.
+CLIENT_SECTIONS = (
+    (".text", ".sbc", 0x60000020),
+    (".data", ".sbd", 0xC0000040),
+)
 
 # kind is nop, call, or jmp. n is the number of original bytes replaced.
 # A jmp shorter than n is padded with nop. The rel32 is always from site+5.
@@ -412,7 +415,7 @@ def write_import_stores():
     return slots
 
 
-def size_report(sym, link_map, code_size):
+def size_report(sym, link_map, code_size, page_size):
     """Use final linked offsets, including only retained C functions."""
     parts = sorted((addr, name[5:]) for name, addr in sym.items() if name.startswith("part_"))
     if parts[0][0] != CODE_VA or parts[-1][1] != "end":
@@ -434,7 +437,8 @@ def size_report(sym, link_map, code_size):
         sizes.append(("linker padding", padding))
     sizes.append(("constants, GOT and alignment", CODE_VA + code_size - sym["__text_end"]))
     return [
-        f"- Code capacity used `{code_size}` of `{CODE_SPAN - 1}` bytes, `{CODE_SPAN - 1 - code_size}` remaining",
+        f"- Code uses `{code_size}` bytes, `{align(code_size, page_size) - code_size}` bytes free "
+        "before the next page. Sections grow automatically.",
         "", "### Linked client contributions", "",
         "| Assembly module or C object | Bytes |", "|---|---:|",
         *(f"| `{name}` | {size} |" for name, size in sizes),
@@ -493,24 +497,13 @@ def assemble(source_root):
     for slot, name in slots.items():
         if IAT.get(sym.get(slot)) != name:
             raise SystemExit(f"{slot} does not address {name}")
-    code = subprocess.run(
-        ["objcopy", "-O", "binary", "-j", ".text", str(elf), str(WORK / "code.bin")],
-        check=True,
-    )
-    data = subprocess.run(
-        ["objcopy", "-O", "binary", "-j", ".data", str(elf), str(WORK / "data.bin")],
-        check=True,
-    )
-    del code, data
-    code_b = (WORK / "code.bin").read_bytes()
-    data_b = (WORK / "data.bin").read_bytes()
-    if not code_b or len(code_b) >= CODE_SPAN:
-        raise SystemExit(f"code size {len(code_b):#x} does not fit in {CODE_SPAN:#x}")
-    if b"sv_playlist\0" not in data_b:
+    sections = read_sections(elf)
+    if b"sv_playlist\0" not in sections[".data"][1]:
         raise SystemExit("cave data is missing sv_playlist")
-    if sym.get("base") != CODE_VA or sym.get("vars") != DATA_VA:
-        raise SystemExit(f"link addresses drifted: {sym.get('base'):#x} {sym.get('vars'):#x}")
-    if sym.get("in_list") != DATA_VA + 11:
+    data_va = sections[".data"][0]
+    if sym.get("base") != CODE_VA or sym.get("vars") != data_va:
+        raise SystemExit("linked base or vars moved within its section")
+    if sym.get("in_list") != data_va + 11:
         raise SystemExit("master callback guard moved")
     # browser_row.h and the SBX codec rely on these native row offsets.
     for field, offset in {
@@ -525,7 +518,62 @@ def assemble(source_root):
         raise SystemExit("spam_state size drifted from struct spam_state")
     if sym.get("spam_on", 0) - sym.get("spam_state", 0) != 2060:
         raise SystemExit("spam_on is not the last field of spam_state")
-    return sym, code_b, data_b
+    return sym, sections
+
+
+def read_sections(elf):
+    """Read actual ELF addresses and bytes, including alignment within sections."""
+    listing = subprocess.check_output(["objdump", "-h", elf], text=True).splitlines()
+    sections = {}
+    for line, flags in zip(listing, listing[1:]):
+        fields = line.split()
+        if not fields or not fields[0].isdigit() or "ALLOC" not in flags:
+            continue
+        name, size, va = fields[1], int(fields[2], 16), int(fields[3], 16)
+        if not size:
+            continue
+        if name not in {section[0] for section in CLIENT_SECTIONS}:
+            raise SystemExit(f"unexpected allocated section {name}")
+        dest = elf.parent / (name + ".bin")
+        run(["objcopy", "-O", "binary", "-j", name, str(elf), str(dest)])
+        blob = dest.read_bytes()
+        if len(blob) != size:
+            raise SystemExit(f"incomplete section {name}")
+        sections[name] = (va, blob)
+    if len(sections) != len(CLIENT_SECTIONS):
+        raise SystemExit("missing linked client section")
+    return sections
+
+
+def append_sections(body, pe, sections):
+    """Match the linker layout against PE virtual and file alignment separately."""
+    count = pe["nsec"] + len(CLIENT_SECTIONS)
+    if pe["size_headers"] < pe["sec"] + count * 40:
+        raise SystemExit("no room for client section headers")
+    if len(body) % pe["file_align"]:
+        raise SystemExit("unaligned end of original sections")
+    image_size = pe["size_image"]
+    expected = []
+    for index, (source, name, flags) in enumerate(CLIENT_SECTIONS, pe["nsec"]):
+        va, blob = sections[source]
+        if not blob or va != pe["image"] + image_size:
+            raise SystemExit(f"unexpected address or empty section for {name}")
+        size = len(blob)
+        raw_size = align(size, pe["file_align"])
+        offset = len(body)
+        struct.pack_into("<8sIIIIIIHHI", body, pe["sec"] + index * 40,
+                         name.encode("ascii"), size, image_size, raw_size, offset, 0, 0, 0, 0, flags)
+        expected.append(dict(name=name, vsize=size, va=image_size, rawsize=raw_size,
+                             rawptr=offset, chars=flags))
+        body.extend(blob)
+        body.extend(bytes(raw_size - size))
+        field = pe["opt"] + (4 if flags & 0x20 else 8)
+        total = struct.unpack_from("<I", body, field)[0]
+        struct.pack_into("<I", body, field, total + raw_size)
+        image_size = align(image_size + size, pe["sect_align"])
+    struct.pack_into("<H", body, pe["coff"] + 2, count)
+    struct.pack_into("<I", body, pe["opt"] + 56, image_size)
+    return expected, image_size
 
 
 def build(source_root=ROOT):
@@ -536,14 +584,12 @@ def build(source_root=ROOT):
         raise SystemExit("expected the original five sections")
     if pe["dllch"] & 0x80:
         raise SystemExit("FORCE_INTEGRITY is set; this patch would not load")
-    if pe["size_headers"] < pe["sec"] + (pe["nsec"] + 2) * 40:
-        raise SystemExit("no room for two section headers")
     imports = read_imports(original, pe)
     for slot, name in IAT.items():
         if imports.get(slot) != name:
             raise SystemExit(f"IAT {slot:#x} is {imports.get(slot)!r}, expected {name}")
 
-    sym, code, data = assemble(source_root)
+    sym, sections = assemble(source_root)
     for _name, va, raw, _kind, n, symbol in SITES:
         if symbol and symbol not in sym:
             raise SystemExit(f"missing symbol {symbol}")
@@ -572,32 +618,7 @@ def build(source_root=ROOT):
     body = bytearray(original[:cert_off])
     struct.pack_into("<II", body, sec_dir, 0, 0)
 
-    file_align = pe["file_align"]
-    code_raw = align(len(code), file_align)
-    data_raw = align(len(data), file_align)
-    code_ptr = align(len(body), file_align)
-    if code_ptr != len(body):
-        raise SystemExit("section raw pointer would need a gap before the cave")
-    data_ptr = code_ptr + code_raw
-    body += code + b"\0" * (code_raw - len(code))
-    body += data + b"\0" * (data_raw - len(data))
-
-    code_rva = CODE_VA - pe["image"]
-    data_rva = DATA_VA - pe["image"]
-    if data_rva != code_rva + CODE_SPAN:
-        raise SystemExit("data section is not 0x10000 after the code section")
-
-    def put_section(index, name, vsize, va, rawsize, rawptr, chars):
-        o = pe["sec"] + index * 40
-        blob = name.encode("ascii") + b"\0" * (8 - len(name))
-        blob += struct.pack("<IIIIIIHHI", vsize, va, rawsize, rawptr, 0, 0, 0, 0, chars)
-        body[o : o + 40] = blob
-
-    put_section(5, ".sbc", CODE_SPAN, code_rva, code_raw, code_ptr, 0x60000020)
-    put_section(6, ".sbd", len(data), data_rva, data_raw, data_ptr, 0xC0000040)
-    struct.pack_into("<H", body, pe["coff"] + 2, 7)
-    size_image = align(data_rva + len(data), pe["sect_align"])
-    struct.pack_into("<I", body, pe["opt"] + 56, size_image)
+    expected, size_image = append_sections(body, pe, sections)
 
     log_lines = []
     for name, va, raw, kind, n, symbol in SITES:
@@ -655,18 +676,23 @@ def build(source_root=ROOT):
         raise SystemExit("recomputed checksum does not stick")
 
     patched = parse_pe(bytes(body))
-    if patched["nsec"] != 7 or patched["size_image"] != size_image:
+    if patched["nsec"] != pe["nsec"] + len(expected) or patched["size_image"] != size_image:
         raise SystemExit("patched headers did not stick")
-    if body[code_ptr : code_ptr + len(code)] != code:
-        raise SystemExit("code section bytes do not match the cave")
-    if body[data_ptr : data_ptr + len(data)] != data:
-        raise SystemExit("data section bytes do not match the cave")
+    section_log = []
+    for header, actual, (source, name, _) in zip(expected, patched["sections"][pe["nsec"]:], CLIENT_SECTIONS):
+        va, blob = sections[source]
+        if any(actual[key] != value for key, value in header.items()):
+            raise SystemExit(f"incorrect section header for {name}")
+        ptr = actual["rawptr"]
+        if body[ptr:ptr + len(blob)] != blob:
+            raise SystemExit(f"incorrect section bytes for {name}")
+        section_log.append(f"- Section `{name}` VA `{va:#x}` file `{ptr:#x}` bytes `{len(blob)}`")
     # The security directory must stay cleared.
     if struct.unpack_from("<II", body, sec_dir) != (0, 0):
         raise SystemExit("security directory was not cleared")
     assert_rebase_keeps_hooks(body, pe, sym)
 
-    report = size_report(sym, (WORK / "client.map").read_text(), len(code))
+    report = size_report(sym, (WORK / "client.map").read_text(), len(sections[".text"][1]), pe["sect_align"])
     write_dll(OUT, PRISTINE, body)
     print(report[0])
     new_hash = hashlib.sha256(body).hexdigest()
@@ -685,8 +711,7 @@ def build(source_root=ROOT):
                 f"- Original sha256 `{orig_hash}`",
                 f"- Patched sha256 `{new_hash}`",
                 f"- Original size `{len(original)}` patched size `{len(body)}`",
-                f"- Code section `.sbc` VA `{CODE_VA:#x}` file `{code_ptr:#x}` bytes `{len(code)}`",
-                f"- Data section `.sbd` VA `{DATA_VA:#x}` file `{data_ptr:#x}` bytes `{len(data)}`",
+                *section_log,
                 f"- SizeOfImage `{size_image:#x}` checksum `{patched['checksum']:#x}`",
                 "- Authenticode directory cleared. The original signature cannot cover a patched image.",
                 "",

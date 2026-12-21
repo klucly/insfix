@@ -9,7 +9,7 @@ SECTIONS {
     *(.got)
     *(.got.plt)
   }
-  . = 0x108b3000;
+  . = ALIGN(0x1000);
   .data : {
     *(.data)
     *(.data.*)
