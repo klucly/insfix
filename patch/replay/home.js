@@ -1,5 +1,13 @@
 // Run the actual Home script with deterministic local script deliveries.
-const { firefox } = require("playwright");
+// A standalone Firefox runtime can use the driver without the full package.
+function driver() {
+    try { return require.resolve("playwright"); }
+    catch (error) {
+        if (!process.env.FIREFOX || error.code !== "MODULE_NOT_FOUND") throw error;
+        return require.resolve("playwright-core");
+    }
+}
+const { firefox } = require(driver());
 const path = require("node:path");
 const fs = require("node:fs");
 const assert = require("node:assert/strict");

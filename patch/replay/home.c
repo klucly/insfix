@@ -64,6 +64,38 @@ static int METHOD read_favorite(void *self, unsigned i, unsigned *app, unsigned 
 static void answer(unsigned i) { (*listener)[0](listener, handle, i); }
 static void finish(void) { (*listener)[2](listener, handle, 0); }
 
+static void cycles(void) {
+    for (unsigned i = 0; i < 1000; ++i) {
+        /* Change the favorite list independently of the request outcome. */
+        favorites = (i / 5) % 2;
+        refused = i % 5 == 4;
+        int previous_ping = mtab[0].ping;
+        unsigned previous_handle = handle;
+        menu_refresh();
+        assert(released == previous_handle);
+        if (!refused) {
+            assert(mq_pend && mq_handle == previous_handle + 1);
+            (*listener)[2](listener, previous_handle, 0);
+            assert(mq_pend);
+            if (i % 5 != 3) answer(0);
+            if (i % 5 == 0) answer(1);
+            if (i % 5 == 2) menu_cancel();
+            finish();
+        }
+        assert(!mq_pend && mq_done && mcount == 1 + favorites);
+        assert(handle == released + !!mq_handle);
+        assert(mtab[0].ip == first);
+        if (i % 5 < 2) assert(mtab[0].ping == (int)handle + 20);
+        else assert(mtab[0].ping == previous_ping);
+        if (favorites) {
+            assert(mtab[1].ip == second && mtab[1].players == 0);
+            assert(mtab[1].ping == (i % 5 == 0 ? (int)handle + 20 : 0));
+        }
+    }
+    menu_cancel();
+    assert(released == handle && !mq_handle);
+}
+
 void home_tests(const char *scenario) {
     void *servers[] = {[0] = request, [6] = release, [7] = details, [15] = rules};
     void *saved[] = {total, read_favorite};
@@ -78,6 +110,10 @@ void home_tests(const char *scenario) {
     if (favorites) answer(1);
     finish();
     assert(mq_done && !mq_pend && mcount == 1 + favorites);
+    if (!strcmp(scenario, "cycles")) {
+        cycles();
+        return;
+    }
     struct row old[2];
     memcpy(old, mtab, sizeof old);
     if (!strcmp(scenario, "offline")) {

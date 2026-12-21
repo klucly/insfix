@@ -136,6 +136,9 @@ class BrowserReplay(unittest.TestCase):
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_home_cycles(self):
+        subprocess.run([self.binary, "home-cycles"], cwd=self.binary.parent, check=True, timeout=10)
+
     def test_tables(self):
         subprocess.run([self.binary, "tables"], cwd=self.binary.parent, check=True, timeout=5)
 

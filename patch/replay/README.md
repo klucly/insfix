@@ -24,7 +24,7 @@ The host seeds master arrival flags and initial widgets. The test exercises call
 
 The services scenario uses simulated Win32 thread creation and a manually drained queue. It runs the menu hook, late profile transition and update gates without any network access.
 
-With Node, Playwright and its Firefox runtime installed, run `node patch/replay/home.js`. Set FIREFOX to override the Playwright Firefox path. The test runs the real page with controlled script delivery and counts mutation records under the app, excluding transport script tags. Each cycle delivers all four polls synchronously. Elapsed time excludes disk access and the 500 ms waits.
+With Node, Playwright and its Firefox runtime installed, run `node patch/replay/home.js`. Set FIREFOX to the executable path of a compatible Firefox runtime to override the default. With FIREFOX set, the script also works with just the playwright-core package on the Node module path. The test runs the real page with controlled script delivery and counts mutation records under the app, excluding transport script tags. Each cycle delivers all four polls synchronously. Elapsed time excludes disk access and the 500 ms waits.
 
 ## Scoreboard mute
 
@@ -37,3 +37,5 @@ The table scenario also supplies Steam favorites methods to the real edit comman
 ## Home refresh
 
 Run `python3 patch/test_browser.py BrowserReplay.test_home` for [nine independent scenarios](home.c). The fake Steam API calls the registered handlers, including callbacks from an old request and callbacks after cancellation. The tests check the table through a partial reply, a refused or empty refresh, offline Steam, unavailable favorites, changes from the stock browser and a spam-list update. The test supplies no version interface and does not write Home files. The Firefox replay checks the separate transition from placeholder to responding favorite and removal of a selected empty favorite.
+
+Run `python3 patch/test_browser.py BrowserReplay.test_home_cycles` to alternate 1,000 full, partial, cancelled, empty and refused refreshes in one process. The scenario changes Steam favorites, delivers late callbacks, checks prior ping restoration and verifies every accepted request is released. This tests state transitions with simulated replies. It does not measure real Steam timing or memory usage.
