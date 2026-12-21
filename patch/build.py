@@ -387,6 +387,8 @@ def read_imports(data, pe):
     return found
 
 
+BROWSER_SOURCES = ("browser.c", "browser_cache.c", "browser_pool.c")
+
 CC = [
     "gcc", "-m32", "-Os", "-fPIC",
     "-ffunction-sections", "-fdata-sections",
@@ -476,7 +478,7 @@ def assemble(source_root):
         "-o", str(ed), str(tweet),
     ])
     objs = []
-    for name in ("browser.c", "browser_cache.c", "sha256.c", "upd_mem.c", "upd.c", "upd_win.c"):
+    for name in (*BROWSER_SOURCES, "sha256.c", "upd_mem.c", "upd.c", "upd_win.c"):
         obj = WORK / name.replace(".c", ".o")
         run(CC + ["-c", "-o", str(obj), str(PATCH / name)])
         objs.append(str(obj))
@@ -517,7 +519,7 @@ def assemble(source_root):
         raise SystemExit("master callback guard moved")
     # browser_row.h and the SBX codec rely on these native row offsets.
     for field, offset in {
-        "ESIZE": 252, "F_PL": 1, "O_IP": 0, "O_CPORT": 4, "O_QPORT": 6,
+        "MAXN": 512, "ESIZE": 252, "F_PL": 1, "O_IP": 0, "O_CPORT": 4, "O_QPORT": 6,
         "O_FLAGS": 8, "O_PING": 24, "O_PLAYERS": 28, "O_MAXP": 32,
         "O_BOTS": 36, "O_PASS": 40, "O_OFFICIAL": 41, "O_MOD": 42,
         "O_NAME": 44, "O_MAP": 108, "O_PL": 140, "O_MODE": 204,

@@ -30,7 +30,7 @@ void browser_decode(struct row *row, const unsigned char *record, unsigned width
     field(row->playlist, text + 124, sizeof row->playlist);
     if (width == SBX2)
         field(row->mode, text + 192, sizeof row->mode);
-    if (row->playlist[0]) row->flags = 1; /* F_PL */
+    if (row->playlist[0]) row->flags = F_PL;
 }
 
 void browser_encode(unsigned char *record, const struct row *row) {

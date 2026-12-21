@@ -2,6 +2,8 @@
 #define INSFIX_BROWSER_ROW_H
 #include <stddef.h>
 
+enum { POOL_CAPACITY = 512, F_PL = 1 };
+
 /* Native 32-bit layout from cave32/base.s, shared with the replay. */
 struct row {
     unsigned ip;
@@ -18,6 +20,7 @@ struct row {
     char tail[4];
 };
 
+_Static_assert(offsetof(struct row, query) == 6, "O_QPORT");
 _Static_assert(sizeof(struct row) == 252, "ESIZE");
 _Static_assert(offsetof(struct row, flags) == 8, "O_FLAGS");
 _Static_assert(offsetof(struct row, ping) == 24, "O_PING");

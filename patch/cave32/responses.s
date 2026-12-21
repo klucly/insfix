@@ -46,24 +46,9 @@ note_item:
     push ebp
     mov eax, [esi + 4]
     movzx edx, word ptr [esi + 2]
-    call find_row
+    call claim_row
     test edi, edi
-    jnz ni_fill
-    cmp dword ptr [ebx + count - vars], MAXN
-    jge ni_full
-    mov ecx, [ebx + count - vars]
-    inc dword ptr [ebx + count - vars]
-    imul eax, ecx, ESIZE
-    lea edi, [ebx + eax + tab - vars]
-    push edi
-    xor eax, eax
-ni_z:
-    mov byte ptr [edi + eax], 0
-    inc eax
-    cmp eax, ESIZE
-    jb ni_z
-    pop edi
-ni_fill:
+    jz ni_out
     mov ax, [esi]
     mov [edi + O_CPORT], ax
     mov ax, [esi + 2]
@@ -99,9 +84,6 @@ ni_fill:
     mov ecx, esi
     call parse_tags
     or dword ptr [edi + O_FLAGS], F_SEEN
-    jmp ni_out
-ni_full:
-    xor edi, edi
 ni_out:
     pop ebp
     ret
@@ -346,24 +328,9 @@ hook_sr:
     mov ecx, [ebp + 12]
     mov eax, [ecx + 0x200]
     movzx edx, word ptr [ecx + 0x1fe]
-    call find_row
+    call claim_row
     test edi, edi
-    jnz hs_have
-    cmp dword ptr [ebx + count - vars], MAXN
-    jge hs_cap
-    mov ecx, [ebx + count - vars]
-    inc dword ptr [ebx + count - vars]
-    imul eax, ecx, ESIZE
-    lea edi, [ebx + eax + tab - vars]
-    push edi
-    xor eax, eax
-hs_z:
-    mov byte ptr [edi + eax], 0
-    inc eax
-    cmp eax, ESIZE
-    jb hs_z
-    pop edi
-hs_have:
+    jz hs_cap
     mov ecx, [ebp + 12]
     mov eax, [ecx + 0x200]
     mov [edi + O_IP], eax

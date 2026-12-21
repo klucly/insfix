@@ -4,7 +4,7 @@ The x86 files assemble together. Keep the physical layout in data.s stable. A sa
 
 | State | Owner | Rule |
 |---|---|---|
-| Server identity and rows | pool.s, responses.s, completion.s | Look up IP and query port together. F_SEEN tracks master coverage. Pool compaction invalidates queued indices. |
+| Server identity and rows | [browser_pool.c](../browser_pool.c), pool.s, responses.s, completion.s | Look up IP and query port together. F_SEEN tracks master coverage. Pool compaction invalidates queued indices. |
 | Page and widget slots | bindings.s | Use bind_get with the owning panel. Child zero is valid. Clear only that panel on invalidation. Forget both bindings on eviction without dereferencing stale handles. |
 | Requests, pings and rules | scheduler.s | Keep F_AWAIT separate from F_SEEN. Rebuild queued indices after compaction. Master completion preserves inflight, while ping completion recounts active entry handles. |
 | Visibility | visibility.s and rows.s | Snapshot playlist presence once per walk. Pass the decision to should_show. Only the page owning the active ping pass hides awaiting rows. |
