@@ -38,22 +38,23 @@ typedef int (__attribute__((stdcall)) *pfn_HttpOption)(void *, unsigned, void *,
 typedef int (__attribute__((stdcall)) *pfn_HttpHeaders)(void *, unsigned, const unsigned short *, void *,
                                                        unsigned *, unsigned *);
 
-/* Order is the store order in upd_call. Ten pointers, 40 bytes on i386. */
+/* upd_call supplies these ten Win32 function pointers at esp + 16. */
 struct upd_imp {
-    void *LoadLibraryExA;
-    void *GetProcAddress;
-    void *VirtualAlloc;
-    void *VirtualFree;
-    void *GetModuleHandleExW;
-    void *GetModuleFileNameW;
-    void *CreateFileW;
-    void *WriteFile;
-    void *CloseHandle;
-    void *ReadFile;
+#define UPD_IMPORT(name, slot, offset) pfn_##name name;
+#include "upd_imports.inc"
+#undef UPD_IMPORT
 };
 
-typedef char upd_ptr_ok[(sizeof(void *) == 4) ? 1 : -1];
-typedef char upd_imp_ok[(sizeof(struct upd_imp) == 40) ? 1 : -1];
+#define UPD_IMPORT(name, slot, offset) \
+    _Static_assert(__builtin_offsetof(struct upd_imp, name) == offset, #name " offset");
+#include "upd_imports.inc"
+#undef UPD_IMPORT
+_Static_assert(sizeof(void *) == 4 && sizeof(struct upd_imp) == 40, "x86 import table");
+_Static_assert(sizeof(struct spam_state) == 2064, "spam_state size");
+_Static_assert(__builtin_offsetof(struct spam_state, cur) == 0, "cur offset");
+_Static_assert(__builtin_offsetof(struct spam_state, n) == 4, "n offset");
+_Static_assert(__builtin_offsetof(struct spam_state, ip) == 12, "ip offset");
+_Static_assert(__builtin_offsetof(struct spam_state, on) == 2060, "on offset");
 
 struct win_ctx {
     pfn_VirtualAlloc valloc;
@@ -94,7 +95,7 @@ enum {
     FROM_ADDRESS = 6u
 };
 
-int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam);
+int __attribute__((cdecl)) upd_go(struct upd_imp *imp, int mode, struct spam_state *spam);
 
 /* The DLL is DYNAMIC_BASE. An absolute address of this cave is not in
    the PE relocation table, so it is wrong whenever the image moves.
@@ -471,14 +472,14 @@ int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam) {
 
     if (!imp || !imp->LoadLibraryExA || !imp->GetProcAddress) return -1;
     for (i = 0; i < sizeof ctx; i++) ((unsigned char *)&ctx)[i] = 0;
-    load = (pfn_LoadLibraryExA)imp->LoadLibraryExA;
-    proc = (pfn_GetProcAddress)imp->GetProcAddress;
-    ctx.valloc = (pfn_VirtualAlloc)imp->VirtualAlloc;
-    ctx.vfree = (pfn_VirtualFree)imp->VirtualFree;
-    ctx.create = (pfn_CreateFileW)imp->CreateFileW;
-    ctx.write = (pfn_WriteFile)imp->WriteFile;
-    ctx.close = (pfn_CloseHandle)imp->CloseHandle;
-    ctx.read = (pfn_ReadFile)imp->ReadFile;
+    load = imp->LoadLibraryExA;
+    proc = imp->GetProcAddress;
+    ctx.valloc = imp->VirtualAlloc;
+    ctx.vfree = imp->VirtualFree;
+    ctx.create = imp->CreateFileW;
+    ctx.write = imp->WriteFile;
+    ctx.close = imp->CloseHandle;
+    ctx.read = imp->ReadFile;
     if (!ctx.valloc || !ctx.vfree || !ctx.create || !ctx.write || !ctx.close) return -1;
     k32 = load("kernel32.dll", 0, 0);
     if (!k32) return -1;
@@ -487,8 +488,8 @@ int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam) {
     ctx.mkdir = (pfn_CreateDirectoryW)proc(k32, "CreateDirectoryW");
     if (!ctx.move || !ctx.del) return -1;
 
-    getmod = (pfn_GetModuleHandleExW)imp->GetModuleHandleExW;
-    modname = (pfn_GetModuleFileNameW)imp->GetModuleFileNameW;
+    getmod = imp->GetModuleHandleExW;
+    modname = imp->GetModuleFileNameW;
     if (!getmod || !modname) return -1;
     /* 6 = FROM_ADDRESS | UNCHANGED_REFCOUNT. The address is inside client.dll. */
     if (!getmod(FROM_ADDRESS, image_anchor(), &mod) || !mod) return -1;

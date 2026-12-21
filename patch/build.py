@@ -10,23 +10,26 @@ PE sections will occupy, and copied in with no leftover relocations. Every
 hook is a relative call or jump, so a rebase of client.dll stays valid.
 """
 
+import argparse
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-PATCH = Path(__file__).resolve().parent
-LIVE = Path(
-    os.environ.get(
-        "SBX_ORIGINAL",
-        str(Path.home() / ".local/share/Steam/steamapps/common/insurgency2/insurgency/bin/client.dll"),
-    )
-)
-OUT = ROOT / "insurgency" / "bin" / "client.dll"
-WORK = Path("/tmp/sbx")
+if __package__:
+    from .build_paths import INPUTS, ROOT, PATCH, write_dll
+else:
+    from build_paths import INPUTS, ROOT, PATCH, write_dll
+
+PRISTINE = Path(os.environ.get("SBX_ORIGINAL", INPUTS / "insurgency/bin/client.dll"))
+PRISTINE_SHA = "10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80"
+OUT = ROOT / "insurgency/bin/client.dll"
+_scratch = tempfile.TemporaryDirectory(prefix="insfix-")
+WORK = Path(_scratch.name)
 
 IMAGE_BASE = 0x10000000
 CODE_VA = 0x108A3000
@@ -474,9 +477,25 @@ CC = [
 ]
 
 
-def assemble():
-    subprocess.run([sys.executable, str(ROOT / "update" / "embed.py")], check=True)
-    WORK.mkdir(exist_ok=True)
+def write_import_stores():
+    """Share struct upd_imp with C and check the linked IAT addresses by name."""
+    slots = {}
+    stores = []
+    for line in (PATCH / "upd_imports.inc").read_text().splitlines():
+        match = re.fullmatch(r"UPD_IMPORT\((\w+),\s*(IAT_\w+),\s*(\d+)\)", line)
+        if not match:
+            raise SystemExit(f"invalid updater import: {line}")
+        name, slot, offset = match.groups()
+        if slot in slots or int(offset) != 4 * len(slots):
+            raise SystemExit(f"unexpected updater import layout: {line}")
+        slots[slot] = name
+        stores.extend([f"lea_va eax, {slot}", "mov eax, [eax]", f"mov [esp + {16 + int(offset)}], eax"])
+    (WORK / "upd_stores.inc").write_text("\n".join(stores) + "\n")
+    return slots
+
+
+def assemble(source_root):
+    subprocess.run([sys.executable, str(source_root / "update" / "embed.py"), str(PATCH)], check=True)
     tweet = WORK / "tweetnacl.o"
     run(CC + ["-c", "-o", str(tweet), str(PATCH / "vendor" / "tweetnacl.c")])
     ed = WORK / "ed25519.o"
@@ -493,7 +512,9 @@ def assemble():
         objs.append(str(obj))
     obj = WORK / "cave32.o"
     elf = WORK / "cave32.elf"
-    run(["as", "--32", "-I", str(PATCH), "-o", str(obj), str(PATCH / "cave32.s")])
+    slots = write_import_stores()
+    subprocess.run(["as", "--32", "-I", str(PATCH), "-o", str(obj), str(PATCH / "cave32.s")],
+                   cwd=WORK, check=True)
     run([
         "ld", "-m", "elf_i386",
         "-T", str(PATCH / "cave32.ld"),
@@ -508,6 +529,9 @@ def assemble():
         parts = line.split()
         if len(parts) >= 3:
             sym[parts[2]] = int(parts[0], 16)
+    for slot, name in slots.items():
+        if IAT.get(sym.get(slot)) != name:
+            raise SystemExit(f"{slot} does not address {name}")
     code = subprocess.run(
         ["objcopy", "-O", "binary", "-j", ".text", str(elf), str(WORK / "code.bin")],
         check=True,
@@ -536,10 +560,10 @@ def align(value, boundary):
     return (value + boundary - 1) & ~(boundary - 1)
 
 
-def build():
-    if OUT.resolve() == LIVE.resolve():
-        raise SystemExit("refusing to write the installed client.dll")
-    original = LIVE.read_bytes()
+def build(source_root=ROOT):
+    original = PRISTINE.read_bytes()
+    if hashlib.sha256(original).hexdigest() != PRISTINE_SHA:
+        raise SystemExit("unexpected pristine client, check the supported game build")
     pe = parse_pe(original)
     if pe["image"] != IMAGE_BASE:
         raise SystemExit("unexpected image base")
@@ -558,7 +582,7 @@ def build():
         if imports.get(slot) != name:
             raise SystemExit(f"IAT {slot:#x} is {imports.get(slot)!r}, expected {name}")
 
-    sym, code, data = assemble()
+    sym, code, data = assemble(source_root)
     for _name, va, raw, _kind, n, symbol in SITES:
         if symbol and symbol not in sym:
             raise SystemExit(f"missing symbol {symbol}")
@@ -681,8 +705,7 @@ def build():
         raise SystemExit("security directory was not cleared")
     assert_rebase_keeps_hooks(body, pe, sym)
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_bytes(body)
+    write_dll(OUT, PRISTINE, body)
 
     orig_hash = hashlib.sha256(original).hexdigest()
     new_hash = hashlib.sha256(body).hexdigest()
@@ -732,16 +755,7 @@ def build():
     return OUT
 
 
-def main():
-    before = hashlib.sha256(LIVE.read_bytes()).hexdigest()
-    out = build()
-    after = hashlib.sha256(LIVE.read_bytes()).hexdigest()
-    if before != after:
-        raise SystemExit("the installed client.dll changed")
-    if out.stat().st_ino == LIVE.stat().st_ino and out.stat().st_dev == LIVE.stat().st_dev:
-        raise SystemExit("output is the live DLL")
-    print("live client.dll unchanged")
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-root", type=Path, default=ROOT, help="checkout providing update resources")
+    build(parser.parse_args().source_root)

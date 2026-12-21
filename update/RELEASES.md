@@ -36,7 +36,7 @@ Run commands from the checkout root. The pipeline targets the existing FIDO clie
 
 ## Recovery
 
-- Keep the pending bundle unchanged for retries. The pipeline serializes its own commands. Avoid overlapping standalone builds because the client builder uses shared scratch paths and regenerates tracked files.
+- Keep the pending bundle unchanged for retries. The pipeline serializes its own commands. Avoid overlapping standalone builds because they share checkout outputs and logs. For isolated builds use `python3 patch/build_all.py --models MODEL_DIRECTORY --out NEW_DIRECTORY`. Release preparation still builds the checkout client.
 - After a network failure retry promote with the same bundle. Matching GitHub uploads are reused. Unexpected assets, tag conflicts and differing digests stop publication. A completed matching release can be recognized after a lost response. GitHub and dev promotions are independent. A successful GitHub release remains published if dev promotion fails.
 - The dev handler keeps numbered archives under update/generations/packages. It can still serve older update/dev ZIPs. Requests for a manifest and signature can straddle a switch. A mismatch should be rejected by the client. Retry after promotion completes.
 - Never edit a signed bundle. If input bytes change, prepare again and sign the new bundle. A lower version cannot roll back an installed client. Use a new higher version carrying the corrected payload or restore the previous verified installation with the game closed.

@@ -9,14 +9,18 @@ import hashlib
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-PATCH = Path(__file__).resolve().parent
-PRISTINE = ROOT / "pristine" / "bin" / "engine.dll"
-LIVE = Path.home() / ".local/share/Steam/steamapps/common/insurgency2/bin/engine.dll"
-OUT = ROOT / "bin" / "engine.dll"
-WORK = Path("/tmp/sbx-engine")
+if __package__:
+    from .build_paths import INPUTS, ROOT, write_dll, PATCH
+else:
+    from build_paths import INPUTS, ROOT, write_dll, PATCH
+
+PRISTINE = INPUTS / "bin/engine.dll"
+OUT = ROOT / "bin/engine.dll"
+_scratch = tempfile.TemporaryDirectory(prefix="insfix-")
+WORK = Path(_scratch.name)
 
 PRISTINE_SHA = "0fe713dc561bf20b2c2e331db32510b4dbced3bafd4e82665d47f573c3e945aa"
 IMAGE_BASE = 0x10000000
@@ -105,7 +109,6 @@ def align(value, boundary):
 
 
 def assemble():
-    WORK.mkdir(exist_ok=True)
     obj = WORK / "engine.o"
     elf = WORK / "engine.elf"
     run(["as", "--32", "-o", str(obj), str(PATCH / "engine.s")])
@@ -297,14 +300,7 @@ def build():
     if pe_checksum(body, pe["checksum_off"]) != new_sum:
         raise SystemExit("recomputed checksum does not stick")
 
-    if OUT.resolve() == LIVE.resolve():
-        raise SystemExit("refusing to write the installed engine.dll")
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    before = hashlib.sha256(LIVE.read_bytes()).hexdigest() if LIVE.is_file() else ""
-    OUT.write_bytes(body)
-    if LIVE.is_file() and hashlib.sha256(LIVE.read_bytes()).hexdigest() != before:
-        raise SystemExit("the installed engine.dll changed")
-
+    write_dll(OUT, PRISTINE, body)
     new_hash = hashlib.sha256(body).hexdigest()
     print(f"wrote {OUT}")
     print(f"original {digest}")

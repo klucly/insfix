@@ -11,15 +11,18 @@ import hashlib
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-PATCH = Path(__file__).resolve().parent
-PRISTINE = ROOT / "pristine" / "bin" / "datacache.dll"
-LIVE = Path.home() / ".local/share/Steam/steamapps/common/insurgency2/bin/datacache.dll"
-GAME = Path.home() / ".local/share/Steam/steamapps/common/insurgency2"
-OUT = ROOT / "bin" / "datacache.dll"
-WORK = Path("/tmp/sbx-datacache")
+if __package__:
+    from .build_paths import INPUTS, ROOT, write_dll, PATCH, model_root
+else:
+    from build_paths import INPUTS, ROOT, write_dll, PATCH, model_root
+
+PRISTINE = INPUTS / "bin/datacache.dll"
+OUT = ROOT / "bin/datacache.dll"
+_scratch = tempfile.TemporaryDirectory(prefix="insfix-")
+WORK = Path(_scratch.name)
 
 PRISTINE_SHA = "9ced0fa315cbd5df0a52874d3a5748bca1406386fc1c85a24b8c0e023be5cb0e"
 IMAGE_BASE = 0x10000000
@@ -204,7 +207,6 @@ def assert_datadesc(data, pe):
 
 
 def assemble():
-    WORK.mkdir(exist_ok=True)
     obj = WORK / "datacache.o"
     elf = WORK / "datacache.elf"
     run(["as", "--32", "-o", str(obj), str(PATCH / "datacache.s")])
@@ -531,12 +533,13 @@ def iter_vpk_mdl(dir_path):
 
 
 def iter_models():
-    loose = list(GAME.rglob("*.mdl"))
+    game = model_root()
+    loose = list(game.rglob("*.mdl"))
     for path in loose:
         blob = path.read_bytes()
         if blob[:4] == b"IDST":
             yield str(path), blob
-    for dir_vpk in GAME.rglob("*_dir.vpk"):
+    for dir_vpk in game.rglob("*_dir.vpk"):
         # Model bytes live in the models packs. Other packs are not this check.
         if "models" not in dir_vpk.name and "misc" not in dir_vpk.name:
             continue
@@ -749,13 +752,7 @@ def build():
 
     sweep(obj)
 
-    if OUT.resolve() == LIVE.resolve():
-        raise SystemExit("refusing to write the installed datacache.dll")
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    before = hashlib.sha256(LIVE.read_bytes()).hexdigest() if LIVE.is_file() else ""
-    OUT.write_bytes(body)
-    if LIVE.is_file() and hashlib.sha256(LIVE.read_bytes()).hexdigest() != before:
-        raise SystemExit("the installed datacache.dll changed")
+    write_dll(OUT, PRISTINE, body)
     new_hash = hashlib.sha256(body).hexdigest()
     print(f"wrote {OUT}")
     print(f"original {digest}")

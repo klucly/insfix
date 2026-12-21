@@ -7,12 +7,14 @@ A Steam install is never written. The 64-bit DLL is not patched.
 
 import hashlib
 import struct
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-PRISTINE = ROOT / "pristine" / "bin" / "vaudio_celt.dll"
-LIVE = Path.home() / ".local/share/Steam/steamapps/common/insurgency2/bin/vaudio_celt.dll"
-OUT = ROOT / "bin" / "vaudio_celt.dll"
+if __package__:
+    from .build_paths import INPUTS, ROOT, write_dll
+else:
+    from build_paths import INPUTS, ROOT, write_dll
+
+PRISTINE = INPUTS / "bin/vaudio_celt.dll"
+OUT = ROOT / "bin/vaudio_celt.dll"
 
 PRISTINE_SHA = "8352e702627ffd035348047182961e2357bc00d3ba7695055632b0dd7cd090ea"
 IMAGE_BASE = 0x10000000
@@ -224,14 +226,7 @@ def build():
     if struct.unpack_from("<II", body, pe["sec_dir"]) != (0, 0):
         raise SystemExit("security directory was not cleared")
 
-    if OUT.resolve() == LIVE.resolve():
-        raise SystemExit("refusing to write the installed vaudio_celt.dll")
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    before = hashlib.sha256(LIVE.read_bytes()).hexdigest() if LIVE.is_file() else ""
-    OUT.write_bytes(body)
-    if LIVE.is_file() and hashlib.sha256(LIVE.read_bytes()).hexdigest() != before:
-        raise SystemExit("the installed vaudio_celt.dll changed")
-
+    write_dll(OUT, PRISTINE, body)
     new_hash = hashlib.sha256(body).hexdigest()
     print(f"wrote {OUT}")
     print(f"original {digest}")
