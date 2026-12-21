@@ -88,7 +88,7 @@ static int visible[2];
 __attribute__((thiscall, force_align_arg_pointer))
 void replay_showhide(struct panel *p, int index, int show) {
     if (p != panels && p != panels + 1) {
-        refresh_visibility(p, index, show);
+        if (!arrival_visibility(p, index, show)) refresh_visibility(p, index, show);
         return;
     }
     int id = p == panels ? 0 : 1;
@@ -168,6 +168,7 @@ static void deadlines(void) {
 int main(int argc, char **argv) {
     setbuf(stdout, NULL);
     if (argc != 2) return 2;
+    if (!strcmp(argv[1], "arrival")) { arrival_tests(); return 0; }
     if (!strcmp(argv[1], "cache")) { cache_tests(); return 0; }
     if (!strcmp(argv[1], "refresh")) { refresh_tests(); return 0; }
     if (strcmp(argv[1], "filters")) return 2;

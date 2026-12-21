@@ -1,6 +1,7 @@
 """Replay synthetic Play events against the production x86 routines."""
 import difflib
 import re
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -28,7 +29,8 @@ def compile_replay(work):
             raise ValueError(f"review changed game binding: {original}")
         base = base.replace(original, fake)
     for symbol in ("IAT_CREATE", "IAT_MODNAME", "IAT_WRITE", "IAT_READ", "IAT_CLOSE",
-                   "IAT_LOG", "STEAM", "POSTRULE", "REQUEST", "R_CLEAR", "QSORT", "SETSEL", "SETPH"):
+                   "IAT_LOG", "STEAM", "POSTRULE", "REQUEST", "R_CLEAR", "QSORT", "SETSEL", "SETPH",
+                   "MALLOC", "CTOR", "ITEMCOPY", "KV_INT", "FINDKEY"):
         base, hits = re.subn(rf"(?m)^\.equ {symbol},\s*0x[0-9a-f]+$",
                              f".equ {symbol}, fake_{symbol}", base)
         if hits != 1:
@@ -44,11 +46,24 @@ def compile_replay(work):
         if code.count(target) != 1:
             raise ValueError(f"review changed game continuation: {target}")
         (work / "cave32" / source).write_text(code.replace(target, stub))
+    responses = (build.PATCH / "cave32/responses.s").read_text()
+    for addr, stub, n in (("0x10240285", "replay_construct", 1), ("0x10240345", "replay_skip", 2)):
+        if responses.count("jmp " + addr) != n:
+            raise ValueError(f"review changed arrival continuation: {addr}")
+        responses = responses.replace("jmp " + addr, "jmp " + stub)
+    (work / "cave32/responses.s").write_text(responses)
+    # Compile the actual spam reader with its unrelated services discarded.
+    subprocess.run([sys.executable, "-B", "-c",
+                    "import embed; from pathlib import Path; import sys; embed.write_resources(Path(sys.argv[1]))",
+                    work / "res_embed.h"], cwd=build.ROOT / "update", check=True)
+    (work / "upd.c").write_bytes((build.PATCH / "upd.c").read_bytes())
+    subprocess.run(["gcc", "-m32", "-O2", "-mstackrealign", "-ffunction-sections",
+                    "-I", build.PATCH, "-c", "upd.c"], cwd=work, check=True)
     subprocess.run(["as", "--32", "-I", build.PATCH, "-o", "adapter.o", FIXTURES / "adapter.s"],
                    cwd=work, check=True)
     subprocess.run(["gcc", "-m32", "-O2", "-Wall", "-Wextra", "-Werror", "-no-pie",
                     FIXTURES / "scenarios.c", FIXTURES / "cache.c", FIXTURES / "refresh.c",
-                    "adapter.o", "-o", "replay"], cwd=work, check=True)
+                    FIXTURES / "arrival.c", "adapter.o", "upd.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
     return work / "replay"
 
 
@@ -79,6 +94,9 @@ class BrowserReplay(unittest.TestCase):
 
     def test_filters(self):
         self.check_scenario("filters", "expected.txt")
+
+    def test_arrival(self):
+        self.check_scenario("arrival", "arrival.txt")
 
     def test_cache(self):
         self.check_scenario("cache", "cache.txt")

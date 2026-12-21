@@ -42,7 +42,7 @@ struct panel {
     int *indices, capacity, grow, length, *elements;
     char layout[0x30];
 };
-struct view { char pad[0x194]; struct panel *panel; char rest[0x200]; };
+struct view { char pad[0x194]; struct panel *panel; char rest[0x44]; void *filters; char tail[0x1b8]; };
 _Static_assert(sizeof(struct row) == 252, "row size");
 _Static_assert(offsetof(struct page, mode) == 0x404, "page mode");
 _Static_assert(offsetof(struct panel, length) == 0x1c0, "visible vector");
@@ -59,6 +59,8 @@ extern unsigned char full_ok;
 void replay_load(void);
 void replay_save(void);
 void seed_cache(void);
+void arrival_tests(void);
+int arrival_visibility(struct panel *, int, int);
 void cache_tests(void);
 void refresh_tests(void);
 void refresh_visibility(struct panel *p, int index, int show);

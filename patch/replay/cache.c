@@ -23,6 +23,7 @@ WIN unsigned replay_open(const unsigned short *name, unsigned access, unsigned s
         if (!(path[i] = name[i])) break;
     }
     assert(!active && share == 1 && !security && attrs == 128 && !tmpl);
+    if (!strcmp(path, "C:\\insurgency\\html\\menu_servers.js")) return (unsigned)-1;
     const char *prefix = "C:\\insurgency\\cfg\\serverbrowser_";
     assert(!strncmp(path, prefix, strlen(prefix)));
     const char *suffix = path + strlen(prefix);

@@ -57,10 +57,9 @@ replay_stamp:
     jmp stamp_now
 
 # Unrelated services must never be reached by these fixtures.
-.globl upd_go, upd_restart, spam_hit
+.globl upd_go, upd_restart
 upd_go:
 upd_restart:
-spam_hit:
     ud2
 
 .section .note.GNU-stack,"",@progbits
@@ -164,3 +163,58 @@ replay_rules_done:
     call rules_finished
     pop edi
     ret
+
+# Both arrival hooks read the item at caller EBP+8.
+.globl replay_arrival, replay_record, replay_menu, replay_page, replay_rebuild
+.globl spam_state, fcount, ftab, mcount, mtab
+replay_arrival:
+    push ebp
+    mov ebp, esp
+    call hook_alloc
+    pop ebp
+    ret
+replay_construct:
+    add esp, 4
+    mov eax, 1
+    ret
+replay_skip:
+    xor eax, eax
+    ret
+
+replay_record:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    mov ebx, [ebp + 12]
+    mov esi, [ebp + 16]
+    mov edi, [ebp + 20]
+    add edi, 0x188
+    mov ecx, [list]
+    call hook_sr
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+
+replay_menu:
+    push ebx
+    push esi
+    call base
+    mov ebx, eax
+    mov esi, [esp + 12]
+    call menu_note
+    pop esi
+    pop ebx
+    ret
+replay_page:
+    mov ecx, [esp + 4]
+    jmp adopt_page
+replay_rebuild:
+    mov ecx, [list]
+    jmp rebuild_visible
+with_base replay_spawn, spawn_missing
+with_base replay_apply, apply_saved
+with_base replay_seed, fav_seed
