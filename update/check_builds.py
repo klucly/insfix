@@ -66,8 +66,8 @@ def check(pristine, models, root, wine=False):
     client_check.check_release(outputs, keys, version, pristine, verified)
     if wine:
         import check_windows
-        check_windows.check(root, keys, outputs["github"], pristine, verified)
-    print(f"Full builds and {len(archive)}-byte updates agree. All 11 installed files match.")
+        check_windows.check(root, signers, pristine, verified)
+    print(f"Full builds and {len(archive)}-byte updates agree. All {len(publish.FILES)} installed files match.")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 """Optional headless exercise of the in-game Win32 launch and real file operations."""
+import hashlib
 import os
 import subprocess
 
@@ -26,26 +27,37 @@ int main(void) {
 """
 
 
-def check(root, keys, assets, pristine, expected):
+def check(root, signers, pristine, expected):
     game = root / "test game"
     client_check.stock(game, pristine)
-    version, _ = common.read_version()
-    for name, tail in [("manifest.json", "json"), ("manifest.json.insig", "json.insig"),
-                       (f"{version}.zip", "zip")]:
-        (game / "insurgency" / f"insfix-request.{tail}").write_bytes(assets[name])
+    version, label = common.read_version()
+    keys = [(s["pk"], s["cred"]) for s in signers]
     (root / "host.c").write_text(HOST)
     subprocess.run(["i686-w64-mingw32-gcc", "-I", common.ROOT / "patch", "-O2",
                     "-fwhole-program", root / "host.c", "-o", game / "insurgency.exe"], check=True)
 
     # Keep software-test credentials and binaries entirely inside the fixture.
     header = root / "fixture.h"
-    embed.write_key_header(header, keys)
     target = "i686-pc-windows-gnu"
     env = dict(os.environ, INSFIX_KEY_HEADER=str(header), CARGO_TARGET_DIR=str(root / "target"))
-    subprocess.run(["cargo", "build", "--locked", "--release", "--target", target],
-                   cwd=publish.UPDATER, check=True, env=env)
-    exe = root / "target" / target / "release/insfix.exe"
-    (game / "InsFix.exe").write_bytes(exe.read_bytes())
+    def build(number):
+        embed.write_key_header(header, keys, number)
+        subprocess.run(["cargo", "build", "--locked", "--release", "--target", target],
+                       cwd=publish.UPDATER, check=True, env=env)
+        return (root / "target" / target / "release/insfix.exe").read_bytes()
+
+    older = build(version - 1)
+    successor = build(version)
+    if older == successor:
+        raise SystemExit("updater versions should be distinct")
+    (game / "InsFix.exe").write_bytes(older)
+    originals = {n: (pristine / n).read_bytes() for n in publish.DLLS}
+    package = publish.archive(expected, originals, successor)
+    msg = common.canonical_manifest(version, label, len(package), hashlib.sha256(package).hexdigest(),
+                                    f"{common.GITHUB_RELEASE_BASE}/{version}.zip")
+    sig = common.sign_assertion_software(msg, signers[0]["seed"], signers[0]["cred"])
+    for tail, data in [("json", msg), ("json.insig", sig), ("zip", package)]:
+        (game / "insurgency" / f"insfix-request.{tail}").write_bytes(data)
 
     env.update(WINEPREFIX=str(root / "wine"), WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
     for name in ("DISPLAY", "WAYLAND_DISPLAY"):
@@ -56,14 +68,18 @@ def check(root, keys, assets, pristine, expected):
         subprocess.run(["wineserver", "-w"], check=True, timeout=60, cwd=game, env=env)
 
     wine("insurgency.exe")
+    if (game / "InsFix.exe").read_bytes() != successor:
+        raise SystemExit("signed Windows helper upgrade failed")
     for name in publish.FILES:
         if (game / name).read_bytes() != expected[name]:
             raise SystemExit(f"Wine handoff failed for {name}")
     wine("InsFix.exe", "verify")
-    (game / publish.HOME).unlink()
+    (game / publish.CLIENT).unlink()
     wine("InsFix.exe", "repair")
+    if (game / publish.CLIENT).read_bytes() != expected[publish.CLIENT]:
+        raise SystemExit("Windows repair did not restore the client")
     wine("InsFix.exe", "uninstall")
     for name in publish.DLLS:
         if (game / name).read_bytes() != (pristine / name).read_bytes():
             raise SystemExit(f"Wine uninstall failed for {name}")
-    print("Win32 launch, wait, install, verify, repair and uninstall passed.")
+    print("Win32 launch, wait, helper replacement, install, verify, repair and uninstall passed.")

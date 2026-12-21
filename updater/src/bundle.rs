@@ -1,13 +1,15 @@
 //! The same detached FIDO assertion and exact manifest bytes as the game.
+use crate::layout;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::File,
-    io::{Cursor, Read},
-    path::Path,
+    io::{self, BufReader, Read, Write},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use zip::{CompressionMethod, ZipArchive};
@@ -15,8 +17,7 @@ use zip::{CompressionMethod, ZipArchive};
 const URL: &str = env!("INSFIX_MANIFEST");
 const KEYS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/UPD_PKS"));
 const IDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/UPD_IDS"));
-const MAX: usize = 12 << 20;
-pub const PATHS: &str = include_str!("../paths.txt");
+
 pub const REQUEST: [&str; 3] = [
     "insurgency/insfix-request.json",
     "insurgency/insfix-request.json.insig",
@@ -32,21 +33,27 @@ pub fn read(path: &Path, limit: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn fetch(url: &str, limit: usize) -> Result<Vec<u8>> {
+fn fetch(url: &str, limit: u64) -> Result<impl Read> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(90)))
+        .timeout_global(Some(Duration::from_secs(900)))
         .build()
         .into();
-    let mut response = agent
+    let response = agent
         .get(url)
         .call()
         .with_context(|| format!("downloading {url}"))?;
     ensure!(response.status() == 200, "unexpected HTTP response");
     Ok(response
-        .body_mut()
-        .with_config()
-        .limit(limit as u64)
-        .read_to_vec()?)
+        .into_body()
+        .into_with_config()
+        .limit(limit)
+        .reader())
+}
+
+fn document(url: &str, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fetch(url, limit)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 #[derive(Deserialize)]
@@ -54,8 +61,8 @@ fn fetch(url: &str, limit: usize) -> Result<Vec<u8>> {
 pub struct Manifest {
     pub version: u32,
     pub label: String,
-    size: usize,
-    sha256: String,
+    size: u32,
+    pub sha256: String,
     url: String,
 }
 
@@ -84,7 +91,7 @@ fn verify(msg: &[u8], assertion: &[u8]) -> Result<Manifest> {
         .context("release signature mismatch")?;
     let m: Manifest = serde_json::from_slice(msg)?;
     ensure!(
-        m.version > 0 && (1..=MAX).contains(&m.size) && (1..=48).contains(&m.label.len()),
+        m.version > 0 && m.size != 0 && (1..=48).contains(&m.label.len()),
         "invalid release"
     );
     Ok(m)
@@ -96,16 +103,32 @@ pub enum Source<'a> {
     Request(&'a Path),
 }
 
-pub struct Release {
+// The on-disk receipt remains compatible with builds 45/46. A short length,
+// signed JSON and assertion precede the ZIP. No whole archive allocation.
+pub struct Envelope {
     pub manifest: Manifest,
-    pub receipt: Vec<u8>,
-    pub payload: Vec<Vec<u8>>,
+    pub path: PathBuf,
+    offset: u64,
+    verified: File,
 }
 
-impl Release {
-    pub fn load(source: Source) -> Result<Self> {
+pub struct Release {
+    pub files: BTreeMap<String, PathBuf>,
+}
+
+pub fn hash(path: &Path) -> Result<String> {
+    let mut hasher = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+impl Envelope {
+    pub fn download(source: Source, path: &Path) -> Result<Self> {
         let (msg, sig) = match source {
-            Source::Github => (fetch(URL, 4096)?, fetch(&format!("{URL}.insig"), 153)?),
+            Source::Github => (
+                document(URL, 4096)?,
+                document(&format!("{URL}.insig"), 153)?,
+            ),
             Source::Directory(dir) => (
                 read(&dir.join("manifest.json"), 4096)?,
                 read(&dir.join("manifest.json.insig"), 153)?,
@@ -117,68 +140,174 @@ impl Release {
         };
         let manifest = verify(&msg, &sig)?;
         let name = format!("{}.zip", manifest.version);
-        let zip = match source {
-            Source::Github => {
-                ensure!(
-                    manifest.url == format!("{}/{}", URL.trim_end_matches("/manifest.json"), name),
-                    "incorrect GitHub package URL"
-                );
-                fetch(&manifest.url, manifest.size)?
+        let mut out = File::create_new(path)?;
+        out.write_all(&(msg.len() as u32).to_le_bytes())?;
+        out.write_all(&msg)?;
+        out.write_all(&sig)?;
+        let github = format!("{}/{}", URL.trim_end_matches("/manifest.json"), name);
+        let size = u64::from(manifest.size);
+        let local = match source {
+            Source::Directory(dir) => Some(dir.join(&name)),
+            Source::Request(dir) => {
+                let file = dir.join(REQUEST[2]);
+                if file.try_exists()? {
+                    Some(file)
+                } else {
+                    ensure!(
+                        manifest.url == github
+                            || (manifest.url.starts_with("http://")
+                                && manifest.url.ends_with(&format!("/{name}"))),
+                        "unexpected signed download URL"
+                    );
+                    None
+                }
             }
-            Source::Directory(dir) => read(&dir.join(name), manifest.size)?,
-            Source::Request(dir) => read(&dir.join(REQUEST[2]), manifest.size)?,
+            Source::Github => {
+                ensure!(manifest.url == github, "incorrect GitHub package URL");
+                None
+            }
         };
-        let mut receipt = (msg.len() as u32).to_le_bytes().to_vec();
-        receipt.extend(msg);
-        receipt.extend(sig);
-        receipt.extend(zip);
-        Self::parse(receipt)
+        let length = if let Some(file) = local {
+            io::copy(&mut File::open(file)?.take(size + 1), &mut out)?
+        } else {
+            io::copy(&mut fetch(&manifest.url, size + 1)?, &mut out)?
+        };
+        ensure!(length == size, "release length mismatch");
+        out.sync_all()?;
+        drop(out);
+        Self::open(path)
     }
 
-    // Also re-check the saved release before offline verify, repair or upgrade.
-    pub fn parse(receipt: Vec<u8>) -> Result<Self> {
-        let n =
-            u32::from_le_bytes(receipt.get(..4).context("missing receipt")?.try_into()?) as usize;
-        ensure!(n <= 4096 && receipt.len() >= 4 + n + 153, "invalid receipt");
-        let manifest = verify(&receipt[4..4 + n], &receipt[4 + n..4 + n + 153])?;
-        let data = &receipt[4 + n + 153..];
+    pub fn open(path: &Path) -> Result<Self> {
+        // Read members from the very handle whose bytes passed verification.
+        // Permit atomic replacement of an installed receipt during commit.
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1 | 4); // FILE_SHARE_READ | FILE_SHARE_DELETE
+        }
+        let mut file = options.open(path)?;
+        let mut prefix = [0; 4];
+        file.read_exact(&mut prefix)?;
+        let n = u32::from_le_bytes(prefix) as usize;
+        ensure!(n <= 4096, "invalid receipt");
+        let mut msg = vec![0; n];
+        let mut sig = [0; 153];
+        file.read_exact(&mut msg)?;
+        file.read_exact(&mut sig)?;
+        let manifest = verify(&msg, &sig)?;
+        let offset = (4 + n + 153) as u64;
         ensure!(
-            data.len() == manifest.size && format!("{:x}", Sha256::digest(data)) == manifest.sha256,
+            file.metadata()?.len() == offset + u64::from(manifest.size),
+            "release length mismatch"
+        );
+        let mut digest = Sha256::new();
+        io::copy(&mut file, &mut digest)?;
+        ensure!(
+            format!("{:x}", digest.finalize()) == manifest.sha256,
             "release checksum mismatch"
         );
-        let mut zip = ZipArchive::new(Cursor::new(data))?;
-        let names = PATHS.lines().chain(["LICENSE", "InsFix.exe"]);
-        ensure!(zip.len() == names.clone().count(), "wrong package contents");
-        let mut payload = Vec::new();
-        for (i, name) in names.enumerate() {
-            let member = if let Some(dll) = name.strip_suffix(".dll") {
-                format!("patches/{}.ifd", dll.rsplit('/').next().unwrap())
-            } else {
-                name.to_owned()
-            };
-            let mut file = zip.by_index(i)?;
+        Ok(Self {
+            manifest,
+            path: path.to_owned(),
+            verified: file,
+            offset,
+        })
+    }
+
+    fn archive(&self) -> Result<ZipArchive<BufReader<File>>> {
+        let zip = ZipArchive::new(BufReader::new(self.verified.try_clone()?))?;
+        ensure!(zip.offset() == self.offset, "unexpected package offset");
+        Ok(zip)
+    }
+
+    // Bootstrap contract: find a signed successor without requiring the old
+    // unpacker to understand any of the new payload's file types or policy.
+    #[cfg(windows)]
+    pub fn helper(&self) -> Result<Vec<u8>> {
+        let mut zip = self.archive()?;
+        let mut file = zip.by_name("InsFix.exe")?;
+        ensure!(
+            file.name_raw() == b"InsFix.exe"
+                && file.compression() == CompressionMethod::Stored
+                && file.size() == file.compressed_size()
+                && file.size() <= 32 << 20,
+            "unsupported updater"
+        );
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        ensure!(
+            data.starts_with(b"MZ") && data.len() as u64 == file.size(),
+            "invalid updater"
+        );
+        Ok(data)
+    }
+
+    pub fn unpack(&self, dir: &Path) -> Result<Release> {
+        std::fs::create_dir(dir)?;
+        let mut zip = self.archive()?;
+        let legacy = zip.index_for_name(layout::INDEX).is_none();
+        let paths = if legacy {
+            layout::LEGACY.lines().map(str::to_owned).collect()
+        } else {
+            let mut index = zip.by_index(0)?;
             ensure!(
-                file.name_raw() == member.as_bytes()
+                index.name_raw() == layout::INDEX.as_bytes()
+                    && index.size() <= 1 << 20
+                    && index.compression() == CompressionMethod::Stored
+                    && index.size() == index.compressed_size(),
+                "invalid inventory"
+            );
+            let mut data = Vec::new();
+            index.read_to_end(&mut data)?;
+            layout::parse(&data)?
+        };
+        let start = usize::from(!legacy);
+        ensure!(
+            zip.len() == start + paths.len() + 2,
+            "wrong package contents"
+        );
+        let mut files = BTreeMap::new();
+        let mut end = self.offset;
+        for i in 0..zip.len() {
+            let mut file = zip.by_index(i)?;
+            let path = i.checked_sub(start).and_then(|n| paths.get(n));
+            let expected = match path {
+                Some(name) => layout::member(name, legacy),
+                None if i == 0 => layout::INDEX.to_owned(),
+                None if i == start + paths.len() + 1 => "InsFix.exe".to_owned(),
+                None => "LICENSE".to_owned(),
+            };
+            ensure!(
+                file.name_raw() == expected.as_bytes()
+                    && file.header_start() == end
                     && file.compression() == CompressionMethod::Stored
                     && file.size() == file.compressed_size()
                     && file.size() > 0
-                    && file.size() <= MAX as u64,
-                "unexpected member {member}"
+                    && file.size() <= u64::from(self.manifest.size),
+                "unexpected member {expected}"
             );
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)?;
-            ensure!(
-                bytes.len() as u64 == file.size(),
-                "incomplete member {member}"
-            );
-            if i < PATHS.lines().count() {
-                payload.push(bytes);
-            }
+            end = file
+                .data_start()
+                .checked_add(file.size())
+                .context("invalid member range")?;
+            let length = if let Some(name) = path {
+                let dst = dir.join(i.to_string());
+                let mut f = File::create_new(&dst)?;
+                let copied = io::copy(&mut file, &mut f)?;
+                files.insert(name.clone(), dst);
+                copied
+            } else {
+                io::copy(&mut file, &mut io::sink())?
+            };
+            ensure!(length == file.size(), "incomplete member {expected}");
         }
-        Ok(Self {
-            manifest,
-            receipt,
-            payload,
-        })
+        ensure!(
+            end == zip.central_directory_start(),
+            "unlisted archive data"
+        );
+        Ok(Release { files })
     }
 }

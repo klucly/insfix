@@ -195,7 +195,7 @@ class ReleaseTest(unittest.TestCase):
             sigs = {k: self.sign(data, "fake") for k, data in docs.items()}
             return publish.assets("dev", v, blob, docs, sigs, self.keys)
         a = generation(1, self.blob)
-        b = generation(2, publish.archive({**self.payload, publish.HOME: b"page"}, self.originals, self.helper))
+        b = generation(2, publish.archive(self.payload, self.originals, self.helper + b"next"))
         pipeline.promote_dev(a)
         with self.assertRaises(SystemExit):
             pipeline.promote_dev(generation(1, b["2.zip"]))
@@ -346,6 +346,101 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(dll.read_bytes(), self.payload[publish.CLIENT])
         run("uninstall")
         self.assertEqual(dll.read_bytes(), self.originals[publish.CLIENT])
+
+    def test_inventory_transitions_and_large_download(self):
+        game = self.root / "test game"
+        client_check.stock(game, client_check.INPUTS)
+        header = self.root / "upd_embed.h"
+        publish.embed.write_key_header(header, self.keys)
+        exe = publish.compile_helper(header, windows=False)
+        added = "insurgency/html/images/logo.png"
+        replaced = "insurgency/custom/insfix/resource/banner.res"
+        unrelated = game / "insurgency/cfg/profile.cfg"
+        unrelated.parent.mkdir()
+        unrelated.write_bytes(b"settings")
+        (game / replaced).parent.mkdir(parents=True)
+        (game / replaced).write_bytes(b"prior")
+        server = serve.ThreadingHTTPServer(("127.0.0.1", 0), serve.make_handler(self.root / "dev"))
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        assets = self.root / "generations/patches"
+        assets.mkdir(parents=True)
+
+        def run(*args, ok=True):
+            result = subprocess.run([exe, *args, "--game", game], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
+
+        def offer(version, release):
+            message = common.canonical_manifest(version, self.label, len(release),
+                                                hashlib.sha256(release).hexdigest(), f"{base}/{version}.zip")
+            (assets / f"{version}.zip").write_bytes(release)
+            (game / "insurgency/insfix-request.json").write_bytes(message)
+            (game / "insurgency/insfix-request.json.insig").write_bytes(self.sign(message, "fixture"))
+
+        for name in ["../escape.txt", "insurgency/cfg/autoexec.cfg", "bin/other.exe",
+                     "insurgency/html/aux.txt", "insurgency/html/test.dll", "insurgency/html/x./a.txt",
+                     "insurgency/html/test:stream.js", "insurgency/html/Logo.png", publish.CLIENT]:
+            with self.assertRaises(SystemExit):
+                publish.validate_names((*publish.FILES, name))
+        # Start with the pre-inventory format. A manually upgraded helper
+        # must still understand the installed receipt after rollback.
+        legacy = io.BytesIO()
+        with zipfile.ZipFile(legacy, "w") as zf:
+            for name in (publish.UPDATER / "legacy-paths.txt").read_text().splitlines():
+                if name.endswith(".dll"):
+                    path = game / name
+                    if not path.exists():
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(bytes(4096))
+                    stock = path.read_bytes()
+                    zf.writestr("patches/" + Path(name).stem + ".ifd",
+                                publish.delta.encode(stock, stock[:-3] + b"old"))
+                else:
+                    zf.writestr(name, b"legacy")
+            zf.writestr("LICENSE", self.notice)
+            zf.writestr("InsFix.exe", self.helper)
+        offer(1, legacy.getvalue())
+        run("update", "--request")
+        run("verify")
+        large = b"x" * ((12 << 20) + 1)
+        entries = {**self.payload, added: large, replaced: b"new"}
+        expanded = publish.archive(entries, self.originals, self.helper,
+                                   (added, *reversed(publish.FILES), replaced))
+        offer(3, expanded)
+        (assets / "3.zip").write_bytes(expanded[:-1])
+        run("update", "--request", ok=False)
+        self.assertFalse((game / added).exists())
+        self.assertEqual((game / replaced).read_bytes(), b"prior")
+        offer(3, expanded)
+        run("update", "--request")
+        self.assertEqual((game / added).read_bytes(), large)
+        self.assertEqual((game / replaced).read_bytes(), b"new")
+        run("verify")
+        run("rollback")
+        run("verify")
+        self.assertEqual((game / publish.HOME).read_bytes(), b"legacy")
+        run("rollback")
+        run("verify")
+        offer(4, self.blob)
+        (game / replaced).write_bytes(b"edited")
+        run("update", "--request", ok=False)
+        self.assertEqual((game / replaced).read_bytes(), b"edited")
+        run("repair")
+        run("update", "--request")
+        self.assertFalse((game / added).exists())
+        self.assertEqual((game / replaced).read_bytes(), b"prior")
+        run("rollback")
+        run("verify")
+        self.assertEqual((game / added).read_bytes(), large)
+        self.assertEqual((game / replaced).read_bytes(), b"new")
+        run("uninstall")
+        self.assertFalse((game / added).exists())
+        self.assertEqual((game / replaced).read_bytes(), b"prior")
+        self.assertEqual(unrelated.read_bytes(), b"settings")
 
     @patch.dict(os.environ, GH_TOKEN="dummy")
     def test_github_resume(self):

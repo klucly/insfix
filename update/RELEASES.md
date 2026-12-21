@@ -2,7 +2,7 @@
 
 Run commands from the checkout root. Version 44 introduces `InsFix.exe` and a new package format. Clients through version 43 need a one-time [manual migration](../README.md#install-insfix). Keep all original and rebuilt game DLLs private.
 
-The helper shipped in dev builds 45 and 46 displays a success dialog. The next helper finishes silently on success. Include a reminder in the release notes for existing testers to replace `InsFix.exe` manually. The in-game updater leaves the installed helper in place.
+Build 47 introduces a signed inventory and automatic helper upgrades. Users of dev builds 44–46 need to replace `InsFix.exe` once, keep `.insfix` and run the new helper. Their existing receipts, backups and rollback journals are readable. The older in-game reader rejects archives over 12 MiB, so direct those users to the standalone installer for the transition.
 
 ## Inspect release state
 
@@ -12,7 +12,7 @@ Run `python3 update/pipeline.py status` to see the checkout version and commit, 
 
 - Use the normal 32-bit client build environment, Python with cryptography, GCC with 32-bit libraries, Rust 1.92.0 with `rustup target add i586-unknown-linux-gnu`, and the enrolled public metadata. Install Cargo, `rustup target add i686-pc-windows-gnu` and the MinGW-w64 i686 GCC and binutils toolchain on PATH. Run `(cd updater && cargo fetch --locked)` once to cache the dependencies. Hardware signing uses fido2-token, fido2-assert and setsid. Keep enrollment records local.
 - Restart any old instance of `python3 update/serve.py` once to load the new handler. It requires a promoted patch release. Stop old servers that can still serve legacy DLL packages. Check the LAN address in common.py before preparation.
-- Allocate a fresh integer and display label in update/VERSION for changed payloads. The deterministic ZIP format changes archive bytes relative to earlier releases, even for the same DLL. **Do not reuse version 43 for the first new package.** Reusing the same integer for identical ZIP bytes is supported when promoting dev to GitHub.
+- Allocate a fresh integer and display label in update/VERSION for changed payloads. The deterministic ZIP format changes archive bytes relative to earlier releases, even for the same DLL. **Versions 45 and 46 already have signed local releases.** Reusing the same integer for identical ZIP bytes is supported when promoting dev to GitHub.
 - For GitHub, prepare a clean dev commit with the intended version and source changes, push it, and provide the user's final changelog. Use `GH_TOKEN` or `GITHUB_TOKEN` in the publishing environment with permission to publish releases. The pipeline no longer reads a plaintext credentials file. Private GitHub assets are unavailable to an anonymous game client.
 
 ## Build once and reuse
@@ -30,11 +30,25 @@ Both include the client, Home page, embedded resources, [LICENSE](../LICENSE), g
 
 The producer checks the full build receipt and the original DLL hashes against the ledger. It builds the 32-bit Rust helper using the verified public key header and locked dependencies. `INSFIX_PRISTINE` selects the stock input directory during preparation, verification and promotion. Use the same inputs for each step.
 
-The six published files are `InsFix.exe`, `VERSION_NUMBER.zip`, `manifest.json`, `manifest.json.insig`, `news.json` and `news.json.insig`. The signed manifest covers the entire stored ZIP. The standalone `InsFix.exe` is copied byte for byte from that ZIP. Users must trust the initial download from the project’s release page. The installed helper never runs an executable from a downloaded ZIP.
+The six published files are `InsFix.exe`, `VERSION_NUMBER.zip`, `manifest.json`, `manifest.json.insig`, `news.json` and `news.json.insig`. The signed manifest covers the entire stored ZIP. The standalone `InsFix.exe` is copied byte for byte from that ZIP. Users must trust the initial download from the project’s release page. The updater checks the exact signed manifest, size and SHA-256 before reading the package or starting a successor.
 
-- [The package list](../update/publish.py) and [the helper’s game paths](../updater/paths.txt) must agree. Each of the four DLLs contributes one `patches/*.ifd` file. The remaining seven files use game-root paths. The ZIP also contains `InsFix.exe` and `LICENSE`.
+### Change the managed files
+
+Edit [files.txt](files.txt), one lowercase game-root path per line. Add each loose asset to the checkout at that path. Delete its line to retire it. The full build copies the selected assets and fingerprints the list and inputs. The list is authoritative for package contents. Keep client dependencies such as Home and embedded menu resources in sync with the corresponding code.
+
+- The publisher writes `insfix.json` as the first member, containing `format` 2 and the ordered `files` array. A path ending in `.dll` maps to a stock-relative patch, for example `patches/bin/engine.ifd`. Other members use their listed names. The last two entries are `LICENSE` and `InsFix.exe`. No full game DLLs are shipped.
+- [Producer checks](../patch/release_inputs.py) and [installer checks](../updater/src/layout.rs) allow game assets under selected `insurgency/` directories. The inventory excludes `cfg`, arbitrary executables, links and Windows path aliases. Add a verified builder with pinned original hashes before introducing a new DLL. Keep [the legacy layout](../updater/legacy-paths.txt) unchanged for old receipts.
+- Updates journal the union of the previous and incoming paths. Newly managed files get backups before replacement. Retiring an unmodified file restores its original bytes or removes it if originally absent. Unexpected changes to a retired file stop installation. Files outside both inventories are left alone.
+- Current format limits are 4,096 paths of at most 200 ASCII characters, a 1 MiB inventory, a 32 MiB helper and a 32 MiB original or output DLL. The signed archive size is an unsigned 32-bit field. The helper streams large downloads and stages files on disk. Leave space for the incoming and previous releases, extracted files, originals and recovery journal. The Python publisher still assembles the ZIP in memory.
 - [IFD1](delta.py) starts with the four magic bytes, original and output sizes as little-endian u32 values, then both SHA-256 digests. Resize a copy of the verified original with zero padding or truncation. Apply ordered, non-overlapping runs of little-endian u32 offset and length followed by changed bytes. Verify the output hash. A patch must be smaller than one quarter of its original. A large change needs review before release.
-- The game downloads the signed package on a click. The installed helper waits for game exit, checks the signature and archive again, then rebuilds the files locally. The helper can also fetch the latest GitHub release directly. Update the helper manually if a future release changes the format or trusted keys.
+
+### Upgrade the updater
+
+The game checks the signed offer on click. Up to 12 MiB, WinHTTP downloads the ZIP before exit. Above that threshold, only the signed request is passed to the helper. It downloads from the signed URL after exit. Both paths verify the archive before use. The standalone path uses the configured GitHub release.
+
+For a release newer than both the running helper and the installed game, Windows can start a different helper carried inside the verified package. The old helper reads the stored `InsFix.exe` member before interpreting the new inventory. The successor waits for its parent to exit, rechecks the signature, version and its own bytes, and applies the release. It replaces the root helper after game file verification. A replacement error restores the game journal. Game rollback leaves the newer helper in place. A completed staging executable is cleaned up on the next invocation.
+
+Preserve a path from existing clients when changing formats. Keep a signed manifest old clients understand, an address they can reach, a stored `InsFix.exe` member, the parent handoff arguments and compatible readers for previous receipts and backups. Deliver a transition release before dropping an old signing credential or endpoint. Keep an overlapping trusted signer and support for verifying saved receipts. Users who skip the transition may need a manual install. If no trusted signer or discovery path remains, an automatic upgrade cannot be guaranteed.
 
 ## Distribution notices
 
@@ -44,7 +58,7 @@ Review distribution rights for the patches and loose assets separately from the 
 
 Append `--build DIR` to either preparation command to reuse a full private game build. For example, `python3 update/pipeline.py dev --build /tmp/insfix-full` and later `python3 update/pipeline.py all CHANGES.txt --build /tmp/insfix-full` use the same game outputs. The helper is built separately during preparation. Keep the toolchain and source fixed if reusing a version. Each plan needs its own signature checks. Input files, generated headers, public keys, version, resources and DLL hashes must match.
 
-Use `python3 update/pipeline.py inventory --build /tmp/insfix-full` for an inventory of the 11 managed files.
+Use `python3 update/pipeline.py inventory --build /tmp/insfix-full` for an inventory of the selected files.
 
 ## Steps
 
@@ -66,7 +80,7 @@ Use `python3 update/pipeline.py inventory --build /tmp/insfix-full` for an inven
 
    Dev needs two assertions, all needs three. Identical news is signed once. A repeated sign command verifies completed signatures and resumes missing ones. The older sign_manifest.py command now signs the pending bundle. Direct publish.py writes are disabled.
 
-3. Run `python3 update/pipeline.py verify`. This checks exact bytes, credentials and signatures and links the production Rust updater and C verification routines with the staged version minus one to simulate an older compatible client. Each destination runs separately using local fake transport. Boot must remain idle with zero package downloads, verified news must appear and one click must queue the signed request with a single ZIP download. A native build of the Rust helper installs into a disposable copy, verifies, repairs and uninstalls. The harness never runs a game DLL.
+3. Run `python3 update/pipeline.py verify`. This checks exact bytes, credentials and signatures and links the production Rust updater and C verification routines with the staged version minus one to simulate an older compatible client. Each destination runs separately using local fake transport. Boot must remain idle with zero package downloads, verified news must appear and one click must queue the signed request. Small offers download once in-game. Large offers delegate the transfer to the helper and verification supplies the package locally. A native build of the Rust helper installs into a disposable copy, verifies, repairs and uninstalls. The harness never runs a game DLL.
 
 4. **Only when authorized to publish**, run `python3 update/pipeline.py promote`. The command rechecks the pending release. For all, it creates or resumes a GitHub draft pinned to the prepared commit, checks all six uploaded assets by digest and size, then publishes. Dev promotion switches update/current via a single symlink replacement. After successful all promotion, review and commit the revised update/news.json before the next release.
 
@@ -79,7 +93,7 @@ Use `python3 update/pipeline.py inventory --build /tmp/insfix-full` for an inven
 - If promotion switches local dev but stops before replacing the checkout news file, keep the current commit, original news and pending bundle intact. Retry the authorized promotion with the same bundle. The offline test simulates this interruption using a fake GitHub endpoint.
 - The dev handler serves numbered archives only from `update/generations/patches`. The previous `packages` directory and `update/dev` ZIPs stay private. Requests for a manifest and signature can straddle a switch. A mismatch should be rejected by the client. Retry after promotion completes.
 - Never edit a signed bundle. If input bytes change, prepare again and sign the new bundle. A lower version cannot roll back an installed client. Use a new higher version carrying the corrected payload or restore the previous verified installation with the game closed.
-- `python3 update/pipeline.py inventory` writes a local inventory under update/staging. It checks DLL digests against SHA256SUMS.txt and verifies the three embedded resources. All 11 files are delivered together. The inventory is neither a signed remote attestation nor a check of the live Steam installation.
+- `python3 update/pipeline.py inventory` writes a local inventory under update/staging. It checks DLL digests against SHA256SUMS.txt and verifies the three embedded resources. All listed files are delivered together. The inventory is neither a signed remote attestation nor a check of the live Steam installation.
 
 ### Restore an installation locally
 
@@ -97,6 +111,6 @@ python3 update/test_release.py
 
 The Rust tests cover patch decoding and interrupted transactions. The client suite checks the 32-bit worker against a local file host, including buffer release. The release suite uses disposable signers, an isolated directory, loopback HTTP and a fake GitHub endpoint. Neither publishes a release. The real GitHub flow uses the [release API](https://docs.github.com/en/rest/releases/releases) and [asset API](https://docs.github.com/en/rest/releases/assets).
 
-For a local build comparison run `python3 -B update/check_builds.py --models /path/to/model-corpus`. Supply `--pristine DIR` if needed. It compares two isolated full builds and a client-only build, checks PE metadata, compares the two patch archives and tests both destinations with disposable software signatures. It compares all 11 reconstructed files with the verified outputs.
+For a local build comparison run `python3 -B update/check_builds.py --models /path/to/model-corpus`. Supply `--pristine DIR` if needed. It compares two isolated full builds and a client-only build, checks PE metadata, compares the two patch archives and tests both destinations with disposable software signatures. It compares all reconstructed files with the verified outputs.
 
-Add `--wine` to test the Windows launch adapter in a disposable headless Wine prefix. A temporary stand-in game process starts a helper with fixture credentials, stays open briefly, then exits. The test checks installation, verification, repair and removal. It uses no live Steam installation or hardware key.
+Add `--wine` to test the Windows launch adapter in a disposable headless Wine prefix. A temporary stand-in game process starts a helper with fixture credentials, stays open briefly, then exits. The test builds two helpers with disposable trust keys and checks signed replacement, installation, verification, repair and removal. It uses no live Steam installation or hardware key.

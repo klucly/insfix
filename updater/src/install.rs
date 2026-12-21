@@ -1,20 +1,22 @@
-//! Stock is immutable across upgrades. A separate journal covers both game
-//! files and the signed receipt, including files absent before a transaction.
+//! Journal only the union of the old and new inventories. Snapshots live on
+//! disk so neither an archive nor all installed files need to fit in memory.
 use crate::{
-    bundle::{PATHS, Release, read},
+    bundle::{Envelope, Release, hash, read},
     delta,
+    layout::{self, RECEIPT},
 };
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
+use serde::Deserialize;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{ErrorKind, Write},
+    io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
 };
+use tempfile::{NamedTempFile, TempDir};
 
-const RECEIPT: &str = ".insfix/installed";
-const LIMIT: usize = 32 << 20;
-type Snapshot = Vec<Option<Vec<u8>>>;
+type Snapshot = BTreeMap<String, Option<PathBuf>>;
+type Index = BTreeMap<String, Option<String>>;
 
 pub struct Game {
     root: PathBuf,
@@ -22,11 +24,7 @@ pub struct Game {
     _lock: File,
 }
 
-fn paths() -> impl Iterator<Item = &'static str> {
-    PATHS.lines().chain([RECEIPT])
-}
-
-fn check_path(root: &Path, relative: &str) -> Result<PathBuf> {
+pub fn check_path(root: &Path, relative: &str) -> Result<PathBuf> {
     let mut path = root.to_owned();
     for component in Path::new(relative).components() {
         path.push(component);
@@ -57,9 +55,8 @@ fn store(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn digest(file: &Option<Vec<u8>>) -> Option<String> {
-    file.as_ref()
-        .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+fn digest(path: &Option<PathBuf>) -> Result<Option<String>> {
+    path.as_deref().map(hash).transpose()
 }
 
 fn clear(path: &Path) -> Result<()> {
@@ -67,6 +64,20 @@ fn clear(path: &Path) -> Result<()> {
         fs::remove_dir_all(path)?;
     }
     Ok(())
+}
+
+fn replace(src: &Path, dst: &Path, dir: &Path) -> Result<()> {
+    let mut file = NamedTempFile::new_in(dir)?;
+    io::copy(&mut File::open(src)?, &mut file)?;
+    file.as_file().sync_all()?;
+    file.persist(dst)
+        .with_context(|| format!("replacing {}", dst.display()))?;
+    Ok(())
+}
+
+fn rebuild(stock: &Option<PathBuf>, patch: &Path) -> Result<Vec<u8>> {
+    let base = stock.as_deref().context("missing original DLL")?;
+    delta::apply(&read(base, 32 << 20)?, &read(patch, 8 << 20)?)
 }
 
 impl Game {
@@ -85,7 +96,16 @@ impl Game {
             .truncate(false)
             .open(check_path(&state, "lock")?)?;
         lock.try_lock().context("another updater is running")?;
-        for path in ["stock", "prepare", "pending", "previous", "replace.tmp"] {
+        for path in [
+            "stock",
+            "stock.old",
+            "stock.next",
+            "prepare",
+            "pending",
+            "previous",
+            "previous.old",
+            "installed",
+        ] {
             check_path(&state, path)?;
         }
         let game = Self {
@@ -93,198 +113,334 @@ impl Game {
             state,
             _lock: lock,
         };
-        // Never discard the rollback journal if restoring any file fails.
-        let pending = game.state.join("pending");
-        if pending.try_exists()? {
+        #[cfg(windows)]
+        crate::windows::cleanup(&game.state);
+        for name in ["stock", "previous"] {
+            let dest = game.state.join(name);
+            let old = game.state.join(format!("{name}.old"));
+            if old.try_exists()? && !dest.try_exists()? {
+                fs::rename(&old, &dest)?;
+            }
+        }
+        // Never discard a rollback journal until every file has been restored.
+        if game.state.join("pending").try_exists()? {
             let saved = game.load("pending")?;
             game.apply(&saved)
                 .context("close the game to finish recovery")?;
             game.discard_pending()?;
         }
+        clear(&game.state.join("stock.next"))?;
         Ok(game)
     }
 
-    fn current(&self) -> Result<Snapshot> {
-        paths()
-            .map(|name| {
-                let path = check_path(&self.root, name)?;
-                Ok(if path.try_exists()? {
-                    Some(read(&path, LIMIT)?)
-                } else {
-                    None
-                })
-            })
-            .collect()
+    pub fn scratch(&self) -> Result<TempDir> {
+        Ok(tempfile::Builder::new()
+            .prefix("update-")
+            .tempdir_in(&self.state)?)
+    }
+
+    pub fn installed(&self) -> Result<Option<Envelope>> {
+        let path = self.state.join("installed");
+        if path.try_exists()? {
+            Ok(Some(
+                Envelope::open(&path).context("invalid saved release")?,
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn current<'a>(&self, names: impl Iterator<Item = &'a String>) -> Result<Snapshot> {
+        let mut files = Snapshot::new();
+        for name in names {
+            let path = check_path(&self.root, name)?;
+            let exists = path.try_exists()?;
+            ensure!(!exists || path.is_file(), "unexpected directory at {name}");
+            files.insert(name.clone(), exists.then_some(path));
+        }
+        Ok(files)
     }
 
     fn save(&self, name: &str, files: &Snapshot) -> Result<()> {
         let temp = self.state.join("prepare");
         clear(&temp)?;
         fs::create_dir(&temp)?;
-        for (i, item) in files.iter().enumerate() {
-            if let Some(data) = item {
-                store(&temp.join(i.to_string()), data)?;
+        let mut sums = Index::new();
+        for (i, (path, src)) in files.iter().enumerate() {
+            let before = digest(src)?;
+            if let Some(src) = src {
+                let dst = temp.join(i.to_string());
+                let mut file = File::create_new(&dst)?;
+                io::copy(&mut File::open(src)?, &mut file)?;
+                file.sync_all()?;
+                ensure!(Some(hash(&dst)?) == before, "backup mismatch for {path}");
             }
+            sums.insert(path.clone(), before);
         }
-        let sums: Vec<_> = files.iter().map(digest).collect();
         store(&temp.join("hashes.json"), &serde_json::to_vec(&sums)?)?;
         fs::rename(temp, self.state.join(name))?;
         Ok(())
     }
 
+    // Keep the old snapshot until the replacement is complete. If interrupted
+    // between the two renames, open() restores the old directory first.
+    fn rotate(&self, src: &Path, name: &str) -> Result<()> {
+        let dest = self.state.join(name);
+        let old = self.state.join(format!("{name}.old"));
+        clear(&old)?;
+        let existed = dest.try_exists()?;
+        if existed {
+            fs::rename(&dest, &old)?;
+        }
+        if let Err(err) = fs::rename(src, &dest) {
+            if existed {
+                fs::rename(old, dest)?;
+            }
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
     fn load(&self, name: &str) -> Result<Snapshot> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Backup {
+            Named(Index),
+            Legacy(Vec<Option<String>>),
+        }
         let dir = self.state.join(name);
-        let sums: Vec<Option<String>> =
-            serde_json::from_slice(&read(&check_path(&dir, "hashes.json")?, 4096)?)?;
-        ensure!(sums.len() == paths().count(), "incomplete {name} backup");
-        sums.into_iter()
-            .enumerate()
-            .map(|(i, hash)| {
-                let data = if hash.is_some() {
-                    Some(read(&check_path(&dir, &i.to_string())?, LIMIT)?)
-                } else {
-                    None
-                };
-                ensure!(digest(&data) == hash, "damaged {name} backup");
-                Ok(data)
-            })
-            .collect()
+        let index = read(&check_path(&dir, "hashes.json")?, 8 << 20)?;
+        let pairs: Vec<_> = match serde_json::from_slice(&index)? {
+            Backup::Named(map) => map.into_iter().collect(),
+            Backup::Legacy(sums) => {
+                let paths = layout::LEGACY.lines().chain([RECEIPT]);
+                ensure!(
+                    sums.len() == paths.clone().count(),
+                    "incomplete legacy backup"
+                );
+                paths.map(str::to_owned).zip(sums).collect()
+            }
+        };
+        let mut files = Snapshot::new();
+        for (i, (key, sum)) in pairs.into_iter().enumerate() {
+            if key != RECEIPT {
+                layout::validate_path(&key)?;
+            }
+            let src = if sum.is_some() {
+                Some(check_path(&dir, &i.to_string())?)
+            } else {
+                None
+            };
+            ensure!(digest(&src)? == sum, "damaged {name} backup for {key}");
+            files.insert(key, src);
+        }
+        ensure!(
+            files.contains_key(RECEIPT),
+            "missing receipt slot in {name}"
+        );
+        Ok(files)
     }
 
     fn apply(&self, files: &Snapshot) -> Result<()> {
-        // Only replace changed files, important when undoing a failed rename
-        // of a file still mapped by the OS.
-        let before = self.current()?;
-        let temp = self.state.join("replace.tmp");
-        for ((name, old), new) in paths().zip(before).zip(files) {
-            if old.as_ref() == new.as_ref() {
+        let before = self.current(files.keys())?;
+        // Leave the old receipt in place until all game files are complete.
+        for name in files
+            .keys()
+            .filter(|n| n.as_str() != RECEIPT)
+            .map(String::as_str)
+            .chain([RECEIPT])
+        {
+            let target = &files[name];
+            if digest(&before[name])? == digest(target)? {
                 continue;
             }
             let path = check_path(&self.root, name)?;
-            if let Some(bytes) = new {
+            if let Some(src) = target {
                 fs::create_dir_all(path.parent().unwrap())?;
-                if temp.try_exists()? {
-                    fs::remove_file(&temp)?;
-                }
-                store(&temp, bytes)?;
-                fs::rename(&temp, &path).with_context(|| format!("replacing {name}"))?;
+                replace(src, &path, &self.state)?;
+                ensure!(
+                    hash(&path)? == hash(src)?,
+                    "installed file differs for {name}"
+                );
             } else {
-                fs::remove_file(&path)?;
+                fs::remove_file(path)?;
             }
         }
-        ensure!(
-            self.current()? == *files,
-            "installed files differ from intended result"
-        );
         Ok(())
     }
 
     fn discard_pending(&self) -> Result<()> {
+        // A failed update may have reintroduced a retired asset whose
+        // original is still needed by the previous release's rollback.
+        let old = self.state.join("stock.old");
+        if old.try_exists()? {
+            clear(&self.state.join("stock"))?;
+            fs::rename(old, self.state.join("stock"))?;
+        }
         let temp = self.state.join("prepare");
         clear(&temp)?;
         fs::rename(self.state.join("pending"), temp)?;
         Ok(())
     }
 
-    fn commit(&self, current: &Snapshot, new: &Snapshot) -> Result<()> {
-        self.save("pending", current)?;
-        let result = self.apply(new).and_then(|()| {
-            clear(&self.state.join("previous"))?;
-            fs::rename(self.state.join("pending"), self.state.join("previous"))?;
-            Ok(())
+    fn commit(
+        &self,
+        target: &Snapshot,
+        helper: Option<&Path>,
+        stock: Option<&Snapshot>,
+    ) -> Result<()> {
+        let current = self.current(target.keys())?;
+        clear(&self.state.join("stock.old"))?;
+        let next = self.state.join("stock.next");
+        if let Some(stock) = stock {
+            clear(&next)?;
+            self.save("stock.next", stock)?;
+        }
+        self.save("pending", &current)?;
+        let result = self.apply(target).and_then(|()| {
+            if stock.is_some() {
+                self.rotate(&next, "stock")?;
+            }
+            // Only a reverified successor, running from a separate directory,
+            // promotes itself. Keep the newer helper across game rollbacks.
+            if let Some(exe) = helper {
+                replace(exe, &check_path(&self.root, "InsFix.exe")?, &self.state)?;
+            }
+            self.rotate(&self.state.join("pending"), "previous")
         });
         if let Err(err) = result {
-            self.apply(current).with_context(|| {
+            self.apply(&self.load("pending")?).with_context(|| {
                 format!("{err:#}. Close the game and rerun InsFix to finish recovery")
             })?;
             self.discard_pending()?;
             return Err(err.context("installation rolled back"));
         }
+        // Cleanup cannot turn a committed rename into a failed transaction.
+        let _ = clear(&self.state.join("stock.old"));
+        let _ = clear(&self.state.join("previous.old"));
         Ok(())
     }
 
-    pub fn run(&self, action: &str, offer: Option<Release>) -> Result<String> {
-        let current = self.current()?;
-        let saved = self.state.join("stock").try_exists()?;
-        let installed = current.last().unwrap().as_ref();
-        ensure!(saved || installed.is_none(), "missing original backup");
-        let stock = if saved {
-            self.load("stock")?
-        } else {
-            current.clone()
-        };
-        ensure!(stock.last() == Some(&None), "invalid stock receipt");
+    pub fn run(
+        &self,
+        action: &str,
+        offer: Option<&Envelope>,
+        helper: Option<&Path>,
+    ) -> Result<String> {
         if action == "rollback" {
-            let previous = self.load("previous")?;
-            self.commit(&current, &previous)?;
+            self.commit(&self.load("previous")?, None, None)?;
             return Ok("Previous files restored.".into());
         }
+        let scratch = self.scratch()?;
+        let prior = self.installed()?;
+        let installed = prior
+            .as_ref()
+            .map(|e| e.unpack(&scratch.path().join("previous")))
+            .transpose()?;
+        let saved = self.state.join("stock").try_exists()?;
+        ensure!(saved || installed.is_none(), "missing originals");
+        let mut stock = if saved {
+            self.load("stock")?
+        } else {
+            Snapshot::new()
+        };
+        if saved {
+            ensure!(stock.get(RECEIPT) == Some(&None), "invalid stock receipt");
+        }
+        let mut active = BTreeSet::from([RECEIPT.to_owned()]);
+        if let Some(old) = &installed {
+            for name in old.files.keys() {
+                ensure!(
+                    stock.contains_key(name),
+                    "missing original record for {name}"
+                );
+                active.insert(name.clone());
+            }
+        }
         if action == "uninstall" {
-            ensure!(saved && installed.is_some(), "no installation to remove");
-            self.commit(&current, &stock)?;
+            ensure!(installed.is_some(), "no installation to remove");
+            stock.retain(|key, _| active.contains(key));
+            self.commit(&stock, None, None)?;
             return Ok("Original files restored.".into());
         }
-        let prior = installed
-            .cloned()
-            .map(Release::parse)
-            .transpose()
-            .context("invalid saved release")?;
-        let release = if let Some(new) = &offer {
-            if let Some(old) = &prior {
+        let envelope = offer.or(prior.as_ref()).context("no release installed")?;
+        let incoming = offer
+            .map(|e| e.unpack(&scratch.path().join("new")))
+            .transpose()?;
+        let release = incoming
+            .as_ref()
+            .or(installed.as_ref())
+            .context("no payload")?;
+        let mut verify = action == "verify";
+        if let (Some(old), Some(new)) = (&prior, offer) {
+            ensure!(
+                new.manifest.version >= old.manifest.version,
+                "refusing a downgrade"
+            );
+            if new.manifest.version == old.manifest.version {
                 ensure!(
-                    new.manifest.version >= old.manifest.version,
-                    "refusing a downgrade"
+                    new.manifest.sha256 == old.manifest.sha256,
+                    "conflicting release version"
                 );
-                if new.manifest.version == old.manifest.version {
-                    ensure!(new.payload == old.payload, "conflicting release version");
-                    return self.run("verify", None);
-                }
+                verify = true;
             }
-            new
-        } else {
-            prior.as_ref().context("no release installed")?
-        };
-        let mut target = Vec::new();
-        for (i, (name, data)) in PATHS.lines().zip(&release.payload).enumerate() {
-            let bytes = if name.ends_with(".dll") {
-                let base = stock[i].as_deref().context("missing original DLL")?;
-                let patched = delta::apply(base, data)
-                    .with_context(|| format!("{name} needs the supported original from Steam"))?;
-                if action != "repair"
-                    && current[i] != stock[i]
-                    && current[i].as_ref() != Some(&patched)
-                {
-                    let known = prior
-                        .as_ref()
-                        .map(|old| delta::apply(base, &old.payload[i]))
-                        .transpose()?;
-                    ensure!(
-                        known.is_some() && current[i] == known,
-                        "{name} changed outside InsFix. Check the Steam version before continuing"
-                    );
-                }
-                patched
-            } else {
-                data.clone()
-            };
-            if action == "verify" {
-                ensure!(
-                    current[i].as_ref() == Some(&bytes),
-                    "{name} differs. Run repair to restore this release"
-                );
-            }
-            target.push(Some(bytes));
         }
-        let label = &release.manifest.label;
-        if action == "verify" {
+        let names: BTreeSet<_> = active.iter().chain(release.files.keys()).cloned().collect();
+        let current = self.current(names.iter())?;
+        let mut added = !saved;
+        stock.insert(RECEIPT.to_owned(), None);
+        for name in names.difference(&active) {
+            stock.insert(name.clone(), current[name].clone());
+            added = true;
+        }
+        let mut changed = false;
+        let mut target = Snapshot::new();
+        for (i, name) in names.iter().filter(|n| n.as_str() != RECEIPT).enumerate() {
+            let orig = &stock[name];
+            let now = &current[name];
+            let desired = if let Some(data) = release.files.get(name) {
+                if name.ends_with(".dll") {
+                    let out = rebuild(orig, data).with_context(|| {
+                        format!("{name} needs the supported original from Steam")
+                    })?;
+                    let dst = scratch.path().join(format!("dll-{i}"));
+                    store(&dst, &out)?;
+                    Some(dst)
+                } else {
+                    Some(data.clone())
+                }
+            } else {
+                orig.clone()
+            };
+            let same = digest(now)? == digest(&desired)?;
+            changed |= !same;
+            if verify {
+                ensure!(same, "{name} differs. Run repair to restore this release");
+            }
+            // Avoid overwriting an unknown DLL or deleting a retired file
+            // that has been edited since the last signed release.
+            if !same
+                && action != "repair"
+                && digest(now)? != digest(orig)?
+                && (name.ends_with(".dll") || !release.files.contains_key(name))
+            {
+                ensure!(
+                    matches_old(name, now, orig, installed.as_ref())?,
+                    "{name} changed outside InsFix. Check the game version and your edits"
+                );
+            }
+            target.insert(name.clone(), desired);
+        }
+        let label = &envelope.manifest.label;
+        if verify {
             return Ok(format!("Verified InsFix {label}."));
         }
-        target.push(Some(release.receipt.clone()));
-        if !saved {
-            self.save("stock", &stock)?;
-        }
-        if current != target {
-            self.commit(&current, &target)?;
+        // The union is sufficient for a rollback. Older retired assets
+        // can be dropped when the transaction commits.
+        stock.retain(|path, _| names.contains(path));
+        target.insert(RECEIPT.to_owned(), Some(envelope.path.clone()));
+        if action != "repair" || changed {
+            self.commit(&target, helper, added.then_some(&stock))?;
         }
         Ok(format!(
             "InsFix {label} installed. Start the game through Steam."
@@ -292,63 +448,129 @@ impl Game {
     }
 }
 
+fn matches_old(
+    name: &str,
+    current: &Option<PathBuf>,
+    base: &Option<PathBuf>,
+    prior: Option<&Release>,
+) -> Result<bool> {
+    let Some(data) = prior.and_then(|r| r.files.get(name)) else {
+        return Ok(false);
+    };
+    if name.ends_with(".dll") {
+        let Some(file) = current else {
+            return Ok(false);
+        };
+        Ok(read(file, 32 << 20)? == rebuild(base, data)?)
+    } else {
+        Ok(digest(current)? == Some(hash(data)?))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    const DLL: &str = "insurgency/bin/client.dll";
+    const EXTRA: &str = "insurgency/custom/insfix/resource/new.res";
 
-    fn setup() -> tempfile::TempDir {
-        let temp = tempfile::tempdir().unwrap();
-        fs::create_dir_all(temp.path().join("insurgency/bin")).unwrap();
-        fs::write(temp.path().join("insurgency.exe"), []).unwrap();
-        temp
+    fn setup() -> TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("insurgency/bin")).unwrap();
+        fs::write(tmp.path().join("insurgency.exe"), []).unwrap();
+        fs::write(tmp.path().join(DLL), b"old").unwrap();
+        tmp
+    }
+
+    fn changes(dir: &Path) -> Snapshot {
+        let file = dir.join("new");
+        fs::write(&file, b"new").unwrap();
+        [DLL, EXTRA, RECEIPT]
+            .iter()
+            .map(|s| (s.to_string(), Some(file.clone())))
+            .collect()
     }
 
     #[test]
     fn interrupted_transaction() {
         let dir = setup();
         let root = dir.path();
-        let file = root.join("insurgency/bin/client.dll");
-        fs::write(&file, b"old").unwrap();
         let game = Game::open(root).unwrap();
         assert!(Game::open(root).is_err());
-        let old = game.current().unwrap();
-        game.save("pending", &old).unwrap();
-        fs::write(&file, b"partial").unwrap();
-        fs::write(root.join(RECEIPT), b"partial").unwrap();
+        let new = changes(root);
+        game.save("pending", &game.current(new.keys()).unwrap())
+            .unwrap();
+        game.apply(&new).unwrap();
         drop(game);
         let game = Game::open(root).unwrap();
-        assert_eq!(game.current().unwrap(), old);
+        assert_eq!(fs::read(root.join(DLL)).unwrap(), b"old");
+        assert!(!root.join(EXTRA).exists() && !root.join(RECEIPT).exists());
         assert!(!game.state.join("pending").exists());
     }
 
     #[test]
-    fn commit_failure_restores_original_and_absent_paths() {
+    fn failed_helper_replacement_restores_whole_game() {
         let dir = setup();
         let root = dir.path();
-        fs::write(root.join("insurgency/bin/client.dll"), b"old").unwrap();
         let game = Game::open(root).unwrap();
-        let before = game.current().unwrap();
-        let after = vec![Some(b"new".to_vec()); before.len()];
-        // Fail the final rotation, after writing every game file and receipt.
-        fs::write(game.state.join("previous"), []).unwrap();
-        let err = game.commit(&before, &after).unwrap_err();
+        fs::create_dir(root.join("InsFix.exe")).unwrap();
+        let new = changes(root);
+        game.save("previous", &game.current(new.keys()).unwrap())
+            .unwrap();
+        fs::write(root.join(DLL), b"current").unwrap();
+        game.save("stock", &game.load("previous").unwrap()).unwrap();
+        let err = game
+            .commit(&new, new[DLL].as_deref(), Some(&new))
+            .unwrap_err();
         assert!(err.to_string().contains("rolled back"));
-        assert_eq!(game.current().unwrap(), before);
+        assert_eq!(fs::read(root.join(DLL)).unwrap(), b"current");
+        assert!(!root.join(EXTRA).exists() && !root.join(RECEIPT).exists());
         assert!(!game.state.join("pending").exists());
+        assert_eq!(
+            fs::read(game.load("stock").unwrap()[DLL].as_ref().unwrap()).unwrap(),
+            b"old"
+        );
+        game.run("rollback", None, None).unwrap();
+        assert_eq!(fs::read(root.join(DLL)).unwrap(), b"old");
     }
 
     #[test]
     fn corrupt_rollback_preserved() {
         let dir = setup();
         let root = dir.path();
-        let file = root.join("insurgency/bin/client.dll");
-        fs::write(&file, b"old").unwrap();
         let game = Game::open(root).unwrap();
-        game.save("pending", &game.current().unwrap()).unwrap();
-        fs::write(game.state.join("pending/0"), b"changed").unwrap();
+        let new = changes(root);
+        game.save("pending", &game.current(new.keys()).unwrap())
+            .unwrap();
+        fs::write(game.state.join("pending/1"), b"changed").unwrap();
         drop(game);
         assert!(Game::open(root).is_err());
-        assert_eq!(fs::read(file).unwrap(), b"old");
+        assert_eq!(fs::read(root.join(DLL)).unwrap(), b"old");
         assert!(root.join(".insfix/pending").exists());
+    }
+
+    #[test]
+    fn legacy_slots_and_interrupted_stock_expansion() {
+        let dir = setup();
+        let game = Game::open(dir.path()).unwrap();
+        let old = game.state.join("stock.old");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("0"), b"old").unwrap();
+        let mut hashes = vec![None; layout::LEGACY.lines().count() + 1];
+        hashes[0] = Some(hash(&old.join("0")).unwrap());
+        fs::write(
+            old.join("hashes.json"),
+            serde_json::to_vec(&hashes).unwrap(),
+        )
+        .unwrap();
+        drop(game);
+        let game = Game::open(dir.path()).unwrap();
+        let mut files = game.load("stock").unwrap();
+        files.insert(EXTRA.to_string(), None);
+        game.save("stock.next", &files).unwrap();
+        game.rotate(&game.state.join("stock.next"), "stock")
+            .unwrap();
+        let upgraded = game.load("stock").unwrap();
+        assert_eq!(fs::read(upgraded[DLL].as_ref().unwrap()).unwrap(), b"old");
+        assert!(upgraded[EXTRA].is_none());
     }
 }

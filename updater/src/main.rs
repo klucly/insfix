@@ -1,11 +1,12 @@
 mod bundle;
 mod delta;
 mod install;
+mod layout;
 #[cfg(windows)]
 mod windows;
 
 use anyhow::{Context, Result, bail, ensure};
-use bundle::{REQUEST, Release, Source};
+use bundle::{Envelope, REQUEST, Source};
 use std::{env, fs, path::PathBuf};
 
 const HELP: &str = "InsFix [install|update|verify|repair|rollback|uninstall] [--game DIR] [--bundle DIR]\nPlace InsFix.exe beside insurgency.exe. With no options, install or update from GitHub.";
@@ -15,6 +16,8 @@ fn run() -> Result<String> {
     let action = args.next().unwrap_or_else(|| "install".into());
     let action = action.to_str().context(HELP)?;
     match action {
+        #[cfg(windows)]
+        "--handoff" => return windows::resume(args),
         "-h" | "--help" => return Ok(HELP.to_owned()),
         "install" | "update" | "verify" | "repair" | "rollback" | "uninstall" => {}
         _ => bail!(HELP),
@@ -61,6 +64,7 @@ fn run() -> Result<String> {
     #[cfg(not(windows))]
     ensure!(pid.is_none(), "--wait requires the Windows build");
     let install = install::Game::open(&game)?;
+    let scratch = install.scratch()?;
     let release = if online {
         let source = if request {
             Source::Request(&game)
@@ -69,13 +73,21 @@ fn run() -> Result<String> {
         } else {
             Source::Github
         };
-        Some(Release::load(source)?)
+        Some(Envelope::download(source, &scratch.path().join("release"))?)
     } else {
         None
     };
     #[cfg(windows)]
     windows::wait_for_exit(None)?;
-    let result = install.run(action, release)?;
+    #[cfg(windows)]
+    if let Some(next) = &release
+        && windows::upgrade(&install, next, scratch.path(), request)?
+    {
+        // The signed successor owns this directory until it finishes.
+        let _ = scratch.keep();
+        return Ok(String::new());
+    }
+    let result = install.run(action, release.as_ref(), None)?;
     if request {
         for name in REQUEST {
             let _ = fs::remove_file(game.join(name));
@@ -99,7 +111,9 @@ fn main() {
             let message = format!("InsFix could not finish.\n\n{err:#}");
             eprintln!("{message}");
             #[cfg(windows)]
-            if env::args_os().len() == 1 || env::args_os().any(|arg| arg == "--wait") {
+            if env::args_os().len() == 1
+                || env::args_os().any(|arg| arg == "--wait" || arg == "--handoff")
+            {
                 windows::show_error(&message);
             }
             std::process::exit(1);

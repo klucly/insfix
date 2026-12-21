@@ -68,7 +68,13 @@ def check_release(outputs, keys, version, pristine=None, expected=None):
             subprocess.run([binary, "boot", game, www, "idle", "0", "0", label], check=True)
             if not (game / "html/announcements.js").is_file():
                 raise SystemExit(f"{target} signed news failed")
-            subprocess.run([binary, "check", game, www, "queued", "1", "1", label], check=True)
+            # Large requests carry just the signed metadata. Supply the
+            # fixture body locally here so promotion never needs a live URL.
+            direct = len(files[f"{version}.zip"]) <= 12 << 20
+            subprocess.run([binary, "check", game, www, "queued", "1", str(int(direct)), label], check=True)
+            if not direct:
+                with (game / "insfix-request.zip").open("xb") as f:
+                    f.write(files[f"{version}.zip"])
             for name in publish.DLLS:
                 if (install / name).read_bytes() != (pristine / name).read_bytes():
                     raise SystemExit(f"game replaced {name} during handoff")
@@ -80,7 +86,7 @@ def check_release(outputs, keys, version, pristine=None, expected=None):
                 for name in publish.FILES:
                     if (install / name).read_bytes() != expected[name]:
                         raise SystemExit(f"{target} failed to reconstruct {name}")
-            (install / publish.HOME).unlink()
+            (install / publish.CLIENT).unlink()
             run("repair")
             run("verify")
             run("uninstall")

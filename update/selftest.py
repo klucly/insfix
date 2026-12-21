@@ -235,6 +235,13 @@ def main():
     if (game / "insfix-request.zip").read_bytes() != blob:
         raise SystemExit("incomplete download")
 
+    game, www = prepare("large")
+    (game / "insfix-request.zip").write_bytes(b"stale")
+    write_case(www, label, version + 1, bytes((12 << 20) + 1))
+    check(game, www, "queued", 1, 0)
+    if (game / "insfix-request.zip").exists() or not (game / "insfix-request.json.insig").exists():
+        raise SystemExit("large offer did not delegate a fresh download")
+
     game, www = prepare("key-b")
     write_case(www, label, version + 1, blob, which=1, counter=0xFFFFFFFF)
     check(game, www, "queued", 1, 1)

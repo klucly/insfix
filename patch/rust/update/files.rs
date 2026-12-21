@@ -46,16 +46,22 @@ impl File {
 }
 
 pub(super) fn download(host: &Host, manifest: &Manifest, signed: &[u8]) -> Option<()> {
-    let mut buf = host.allocate(manifest.size)?;
-    let bytes = host.fetch(manifest.url()?, buf.bytes())?;
-    if bytes.len() != manifest.size {
-        return None;
+    // Keep small downloads in the existing WinHTTP worker. Large signed
+    // offers go directly to the disk-streaming helper after the game exits.
+    if manifest.size <= 12 * 1024 * 1024 {
+        let mut buf = host.allocate(manifest.size)?;
+        let bytes = host.fetch(manifest.url()?, buf.bytes())?;
+        if bytes.len() != manifest.size {
+            return None;
+        }
+        // The C digest helper consumes the complete download and 64 hex bytes.
+        if unsafe { upd_digest(bytes.as_ptr(), bytes.len(), manifest.sha.as_ptr()) } != 0 {
+            return None;
+        }
+        host.write(br"\insfix-request.zip", bytes)?;
+    } else {
+        let _ = host.delete(br"\insfix-request.zip");
     }
-    // The C digest helper consumes the complete download and 64 hex bytes.
-    if unsafe { upd_digest(bytes.as_ptr(), bytes.len(), manifest.sha.as_ptr()) } != 0 {
-        return None;
-    }
-    host.write(br"\insfix-request.zip", bytes)?;
     host.write(
         br"\insfix-request.json.insig",
         signed.get(4096..4096 + 153)?,

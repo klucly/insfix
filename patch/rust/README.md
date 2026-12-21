@@ -2,7 +2,7 @@
 
 [build.py](../build.py) compiles [lib.rs](lib.rs) directly with Rust 2024 and the i586 Linux target. The build uses a freestanding, position-independent 32-bit object with overflow checks enabled. The linker combines it with the x86 and C objects before the builder writes the Windows DLL. Players need no Rust toolchain or extra runtime library.
 
-The separate [Rust installer](../../updater/) uses the standard library. The game checks the offer and hands off the signed download. The installer waits for game exit and applies the complete release. See [release checks](../../update/RELEASES.md#offline-checks).
+The separate [Rust installer](../../updater/) uses the standard library. The game checks the signed offer and downloads small packages. The installer waits for game exit, streams larger packages, verifies the release and can hand installation to a signed successor. See [release checks](../../update/RELEASES.md#offline-checks).
 
 ## Where to make a change
 

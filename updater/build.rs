@@ -28,6 +28,13 @@ fn main() {
         assert_eq!(bytes.len(), size);
         fs::write(out.join(name), bytes).unwrap();
     }
+    let version: u32 = source
+        .lines()
+        .find_map(|line| line.strip_prefix("#define UPD_VERSION "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    println!("cargo:rustc-env=INSFIX_BUILD={version}");
     let url = source
         .lines()
         .find_map(|line| line.strip_prefix("#define UPD_GITHUB_MANIFEST "))

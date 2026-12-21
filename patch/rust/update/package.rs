@@ -1,7 +1,6 @@
 //! Signed release metadata for the in-game offer and download.
 use core::ffi::CStr;
 
-const ZIP_CAP: usize = 12 * 1024 * 1024;
 pub(super) struct Manifest {
     pub version: u32,
     pub message_len: usize,
@@ -76,7 +75,7 @@ impl Manifest {
         }
         input = input.strip_prefix(b",\"size\":")?;
         let size = decimal(field(&mut input, b',')?)? as usize;
-        if size == 0 || size > ZIP_CAP {
+        if size == 0 {
             return None;
         }
         input = input.strip_prefix(b"\"sha256\":\"")?;

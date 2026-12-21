@@ -65,6 +65,8 @@ def main():
             (src / name).rename(generated / name)
         src.rename(Path(tmp) / "sources")
         for name in assets:
+            if (ROOT / name).resolve() != ROOT / name:
+                raise SystemExit(f"linked release asset: {name}")
             dest = tree / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, dest)

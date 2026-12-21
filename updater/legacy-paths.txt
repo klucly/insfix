@@ -1,0 +1,11 @@
+insurgency/bin/client.dll
+bin/engine.dll
+bin/datacache.dll
+bin/vaudio_celt.dll
+insurgency/html/news_home.html
+insurgency/custom/insfix/resource/ui/gameui/basemodpanel.res
+insurgency/custom/insfix/resource/ui/gameui/options.res
+insurgency/custom/insfix/resource/ui/gameui/gamesettings.res
+insurgency/custom/menu_stats/resource/ui/gameui/lobby.res
+insurgency/scripts/playlists/nwi/all_default_coop.playlist
+insurgency/scripts/playlists/nwi/all_pvp.playlist

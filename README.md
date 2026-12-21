@@ -32,7 +32,7 @@ Use a licensed copy of Insurgency. The patch targets `insurgency.exe`. The 64-bi
 3. Get `InsFix.exe` from the [official release](https://github.com/klucly/insfix/releases/latest) and place it beside `insurgency.exe`. Run it and confirm the download. On Linux, run the Windows helper through Wine or Proton with access to the game folder.
 4. Wait for the installer to close, then launch the **32-bit** game through Steam. Leave `InsFix.exe` and the `.insfix` folder in place for updates and recovery.
 
-Releases contain patches for four DLLs and seven menu and playlist files. InsFix rebuilds the DLLs locally using your originals. It checks the signed release and the original and resulting DLL hashes. If the game version is unsupported, stop and check compatibility. The installer saves the following files and records which ones were absent.
+The current release contains patches for four DLLs and seven menu and playlist files. Each signed release lists its own files. InsFix rebuilds the DLLs locally using your originals. It checks the signed release and the original and resulting DLL hashes. If the game version is unsupported, stop and check compatibility. The installer saves the following files and records which ones were absent.
 
 | Paths relative to the game root | Files and purpose |
 | --- | --- |
@@ -44,9 +44,11 @@ Releases contain patches for four DLLs and seven menu and playlist files. InsFix
 
 ## Updates and server lists
 
-At startup InsFix checks for signed updates and announcements, trying the local network first and GitHub second. Choose **Update** to download the offer. When the button says **Exit game to update**, quit normally. The helper checks the package again and updates all 11 files after the game closes. Successful updates finish silently. The next launch shows the new version. If the update fails, the helper displays an error. **Check InsFix.exe** means the helper could not start. Check its name and location, then retry.
+At startup InsFix checks for signed updates and announcements, trying the local network first and GitHub second. Choose **Update**. When the button says **Exit game to update**, quit normally. Leave Steam open and stay online until the update finishes. Large packages download after the game closes. The helper verifies the package, updates itself when needed and installs the game files. Successful updates finish silently. The next launch shows the new version. If the update fails, the helper displays an error. **Check InsFix.exe** means the helper could not start. Check its name and location, then retry.
 
-You can skip releases. InsFix uses the saved originals for each update. Running `InsFix.exe` directly checks GitHub. If a release requires a newer helper, replace `InsFix.exe` manually using the official release.
+**Moving from dev builds 44–46** requires replacing `InsFix.exe` once with the new helper from the official release. Close the game, keep `.insfix` in place, and run the new helper to update. The old helper cannot read the new inventory. From build 47 onward the helper can install its signed successor.
+
+You can skip compatible releases. When a release retires an asset, InsFix restores your original or removes the copy it added. If you edited a retired file, back up your changes before repairing and retrying. Running `InsFix.exe` directly checks GitHub.
 
 Play can show the last saved list when Steam returns no servers. The first successful request creates `insurgency/cfg/serverbrowser_cache.txt`. A refresh within 30 seconds of a full request can ping known servers instead. If the list is empty, check your filters and try again later. Home has a separate list and can show favorites that the current Play filters exclude.
 
@@ -56,9 +58,9 @@ Close the game and run these commands from the game folder in PowerShell. They w
 
 | Command | Result |
 | --- | --- |
-| `.\InsFix.exe verify` | Check all 11 files against the saved signed release. |
+| `.\InsFix.exe verify` | Check the files listed by the saved signed release. |
 | `.\InsFix.exe repair` | Rebuild that release from the saved originals. This replaces edits to managed files. Check compatibility first if Steam updated the game. |
-| `.\InsFix.exe rollback` | Restore the files from immediately before the last installation, repair or removal. Only one previous state is kept. |
+| `.\InsFix.exe rollback` | Restore the files from immediately before the last installation, repair or removal. Only one previous state is kept. The upgraded helper stays in place. |
 | `.\InsFix.exe uninstall` | Restore the original files and remove managed files that were absent before installation. |
 
 An interrupted installation is recovered the next time you run InsFix. Run `verify` before playing. Keep `.insfix` until you have verified the restoration and no longer need rollback. After uninstalling you can remove that folder and `InsFix.exe`. If the backup is lost, use Steam verification and restore any custom files from your own backup. Restoring files cannot reverse a ban.

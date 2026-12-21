@@ -20,18 +20,20 @@ import delta
 
 sys.path.insert(0, str(common.ROOT))
 from patch.build_paths import INPUTS
-from patch.release_inputs import BUILD_ASSETS, CLIENT, GENERATED, HOME, MANUAL, RESOURCES, fingerprint
+from patch.release_inputs import (BUILD_ASSETS, CLIENT, DLLS, FILES, GENERATED, HOME, LOOSE,
+                                  MANUAL, OUTER, RESOURCES, fingerprint, validate_names)
 
 
-OUTER = ("bin/engine.dll", "bin/datacache.dll", "bin/vaudio_celt.dll")
-DLLS = (CLIENT, *OUTER)
-LOOSE = (HOME, *RESOURCES, *MANUAL)
-FILES = (*DLLS, *LOOSE)
-PATCHES = tuple("patches/" + Path(name).stem + ".ifd" for name in DLLS)
-MEMBERS = (*PATCHES, *LOOSE, "LICENSE", "InsFix.exe")
+def member(name):
+    return "patches/" + name[:-4] + ".ifd" if name.endswith(".dll") else name
+
+
+def members(names):
+    return ("insfix.json", *map(member, names), "LICENSE", "InsFix.exe")
+
+
+MEMBERS = members(FILES)
 UPDATER = common.ROOT / "updater"
-if tuple((UPDATER / "paths.txt").read_text().splitlines()) != FILES:
-    raise SystemExit("updater and producer disagree on game paths")
 
 
 def compile_helper(header, windows=True):
@@ -53,24 +55,35 @@ def compile_helper(header, windows=True):
 
 def check_archive(blob):
     """Recheck at staging, signing and promotion, including resumed stages."""
-    if len(blob) > 12 * 1024 * 1024:
-        raise SystemExit("update exceeds client ZIP limit")
+    if len(blob) > 0xffffffff:
+        raise SystemExit("archive exceeds the unsigned 32-bit manifest field")
     with zipfile.ZipFile(io.BytesIO(blob)) as zf:
-        if tuple(zf.namelist()) != MEMBERS:
+        if not zf.infolist() or zf.infolist()[0].filename != "insfix.json":
+            raise SystemExit("missing release inventory")
+        info = zf.infolist()[0]
+        if info.compress_type != zipfile.ZIP_STORED or info.file_size > 1 << 20:
+            raise SystemExit("invalid inventory")
+        layout = json.loads(zf.read(info))
+        names = layout.get("files") if isinstance(layout, dict) else None
+        if (not isinstance(names, list) or not all(isinstance(n, str) for n in names)
+                or layout != {"format": 2, "files": names}):
+            raise SystemExit("unknown release format")
+        validate_names(names)
+        if tuple(zf.namelist()) != members(names):
             raise SystemExit("expected only patches, game assets, license and updater")
         for info in zf.infolist():
             if (info.compress_type != zipfile.ZIP_STORED or info.flag_bits or
                     not 0 < info.file_size <= len(blob) or info.compress_size != info.file_size):
                 raise SystemExit(f"invalid release member {info.filename}")
             data = zf.read(info)
-            if info.filename in PATCHES:
+            if info.filename.startswith("patches/"):
                 if len(data) < delta.HEADER.size or not data.startswith(b"IFD1"):
                     raise SystemExit("missing delta header")
                 if len(data) * 4 >= delta.HEADER.unpack_from(data)[1]:
                     raise SystemExit("delta too large")
             elif info.filename == "InsFix.exe":
-                if not data.startswith(b"MZ"):
-                    raise SystemExit("missing Windows updater")
+                if not data.startswith(b"MZ") or len(data) > 32 << 20:
+                    raise SystemExit("missing or oversized Windows updater")
             elif data.startswith(b"MZ"):
                 raise SystemExit("unexpected executable in release assets")
         if not zf.comment.strip() or zf.comment != zf.read("LICENSE"):
@@ -93,18 +106,21 @@ def _require_this_build(version, label):
         )
 
 
-def archive(files, originals, helper):
+def archive(files, originals, helper, names=FILES):
     license_text = files["LICENSE"]
     if not license_text.strip() or len(license_text) > 65535:
         raise SystemExit("LICENSE must fit in the ZIP comment without truncation")
-    entries = {patch: delta.encode(originals[name], files[name])
-               for patch, name in zip(PATCHES, DLLS)}
-    entries.update({name: files[name] for name in LOOSE})
+    validate_names(names)
+    index = json.dumps({"format": 2, "files": names}, separators=(",", ":")).encode()
+    entries = {"insfix.json": index}
+    for name in names:
+        entries[member(name)] = (delta.encode(originals[name], files[name])
+                                 if name.endswith(".dll") else files[name])
     entries.update({"LICENSE": license_text, "InsFix.exe": helper})
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.comment = license_text
-        for name in MEMBERS:
+        for name in members(names):
             info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
             info.create_system = 3
             info.external_attr = 0o100644 << 16
@@ -221,7 +237,7 @@ def inventory(folder=None):
     if folder is not None:
         files = checked_build(folder, full=True)
     else:
-        files = {name: (common.ROOT / name).read_bytes() for name in paths}
+        files = {name: (common.ROOT / name).read_bytes() for name in set(paths).union(RESOURCES)}
         _require_this_build(version, label)
         files["SHA256SUMS.txt"] = (common.ROOT / "SHA256SUMS.txt").read_bytes()
         check_payload(files)
