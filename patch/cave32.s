@@ -18,6 +18,7 @@
 .include "cave32/favorites.s"        # Home list lifetime and Steam favorites
 .include "cave32/updater.s"          # Update workers, OS calls and restart
 .include "cave32/home_requests.s"    # URL commands and Home list queries
+.include "cave32/services.s"         # Menu service startup and retries
 .include "cave32/profile.s"          # Menu paint, profile, version and mode settings
 .include "cave32/mute.s"             # Chat, voice and sound hooks
 .include "cave32/options.s"          # Options commands and spam settings

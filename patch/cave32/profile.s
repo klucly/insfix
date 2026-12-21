@@ -9,40 +9,10 @@
 # panel. The caller's edi is saved for the paint tail.
 .globl hook_menu
 hook_menu:
-    # One fresh internet list for the menu page. Last session's file has
-    # no live marker, so the page does not draw it. Steam not being up yet
-    # leaves js_once clear and the next paint tries again.
-    push eax
-    push ecx
-    push edx
-    call base
-    push ebx
-    mov ebx, eax
-    call vm_install
-    cmp byte ptr [ebx + upd_boot - vars], 0
-    jne hm_upd_skip
-    cmp byte ptr [ebx + upd_busy - vars], 0
-    jne hm_upd_skip
-    mov byte ptr [ebx + upd_boot - vars], 1
-    mov byte ptr [ebx + upd_busy - vars], 1
-    lea_va eax, boot_worker
-    call upd_kick
-    test eax, eax
-    jnz hm_upd_skip
-    # CreateThread failed. Try again on a later paint. Do not fetch here.
-    mov byte ptr [ebx + upd_boot - vars], 0
-    mov byte ptr [ebx + upd_busy - vars], 0
-hm_upd_skip:
-    cmp byte ptr [ebx + js_once - vars], 0
-    jne hm_js_skip
-    call menu_begin
-hm_js_skip:
-    # Coming back to this panel after a gap is the menu list opening again.
-    call fav_on_menu
-    pop ebx
-    pop edx
-    pop ecx
-    pop eax
+    call menu_services
+    # Continue on the original paint frame. Only the profile owns the
+    # panel readiness bytes and the choice of native paint continuation.
+profile_paint:
     cmp byte ptr [esi + 0x1b0], 0
     jne menu_later
     call nwi_lookup

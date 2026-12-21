@@ -47,11 +47,15 @@ def compile_replay(work):
         if code.count(target) != 1:
             raise ValueError(f"review changed game continuation: {target}")
         (work / "cave32" / source).write_text(code.replace(target, stub))
-    profile = (build.PATCH / "cave32/profile.s").read_text()
-    for name in ("vm_install", "menu_begin", "fav_on_menu", "nwi_lookup"):
-        profile = profile.replace("call " + name, "call fake_" + name)
-    profile = profile.replace("jmp 0x10226ee2", "ret").replace("jmp 0x10226c6c", "pop edi\n    ret")
-    (work / "cave32/profile.s").write_text(profile)
+    for file, stubs in (("services.s", ("vm_install", "menu_begin", "fav_on_menu")),
+                        ("profile.s", ("nwi_lookup",))):
+        code = (build.PATCH / "cave32" / file).read_text()
+        for name in stubs:
+            code, hits = re.subn(rf"(call|jmp) {name}\b", rf"\1 fake_{name}", code)
+            if not hits:
+                raise ValueError(f"review changed menu binding: {name}")
+        code = code.replace("jmp 0x10226ee2", "ret").replace("jmp 0x10226c6c", "pop edi\n    ret")
+        (work / "cave32" / file).write_text(code)
     responses = (build.PATCH / "cave32/responses.s").read_text()
     for addr, stub, n in (("0x10240285", "replay_construct", 1), ("0x10240345", "replay_skip", 2)):
         if responses.count("jmp " + addr) != n:
