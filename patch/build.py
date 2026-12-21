@@ -442,6 +442,17 @@ def size_report(sym, link_map, code_size):
     ]
 
 
+def check_relocations(objects):
+    # The final ELF link resolves absolute pointers too, hiding them from
+    # objdump -r. The PE loader has no fixups for newly appended sections.
+    listing = subprocess.check_output(["objdump", "-r", *objects], text=True)
+    supported = {"R_386_PC32", "R_386_PLT32", "R_386_GOTPC", "R_386_GOTOFF"}
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[1].startswith("R_") and fields[1] not in supported:
+            raise SystemExit(f"unsupported client relocation before linking: {line}")
+
+
 def assemble(source_root):
     subprocess.run([sys.executable, str(source_root / "update" / "embed.py"), str(PATCH)], check=True)
     tweet = WORK / "tweetnacl.o"
@@ -463,10 +474,12 @@ def assemble(source_root):
     slots = write_import_stores()
     subprocess.run(["as", "--32", "-I", str(PATCH), "-o", str(obj), str(PATCH / "cave32.s")],
                    cwd=WORK, check=True)
+    objects = [str(obj), *objs, str(ed)]
+    check_relocations(objects)
     run([
         "ld", "-m", "elf_i386",
         "-T", str(PATCH / "cave32.ld"), "-Map", str(WORK / "client.map"),
-        "-o", str(elf), str(obj), *objs, str(ed),
+        "-o", str(elf), *objects,
     ])
     reloc = subprocess.run(["objdump", "-r", str(elf)], check=True, capture_output=True, text=True)
     if "R_" in reloc.stdout:

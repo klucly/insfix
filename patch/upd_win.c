@@ -650,23 +650,23 @@ static int find_client(char *dst, int cap, char **env) {
     const char *steam = env_get(env, "STEAM_COMPAT_CLIENT_INSTALL_PATH");
     const char *tools = env_get(env, "STEAM_COMPAT_TOOL_PATHS");
     const char *path = env_get(env, "PATH");
-    static const char *roots[] = {
+    /* Keep the paths inline. A static table of pointers would contain
+       preferred image addresses that the PE loader cannot relocate. */
+    static const char roots[][96] = {
         "/steamapps/common/SteamLinuxRuntime_sniper/pressure-vessel/bin/steam-runtime-launch-client",
-        "/steamapps/common/SteamLinuxRuntime_soldier/pressure-vessel/bin/steam-runtime-launch-client",
-        0
+        "/steamapps/common/SteamLinuxRuntime_soldier/pressure-vessel/bin/steam-runtime-launch-client"
     };
-    static const char *fixed[] = {
+    static const char fixed[][72] = {
         "/usr/lib/pressure-vessel/bin/steam-runtime-launch-client",
-        "/usr/lib/pressure-vessel/from-host/bin/steam-runtime-launch-client",
-        0
+        "/usr/lib/pressure-vessel/from-host/bin/steam-runtime-launch-client"
     };
-    int i;
+    unsigned i;
     if (steam) {
-        for (i = 0; roots[i]; i++) {
+        for (i = 0; i < sizeof roots / sizeof *roots; i++) {
             if (try_join(dst, cap, steam, roots[i])) return 1;
         }
     }
-    for (i = 0; fixed[i]; i++) {
+    for (i = 0; i < sizeof fixed / sizeof *fixed; i++) {
         if (copy_cap(dst, cap, fixed[i]) >= 0 && linux_access(dst) == 0) return 1;
     }
     if (walk_list(tools, dst, cap, "/pressure-vessel/bin/steam-runtime-launch-client")) return 1;

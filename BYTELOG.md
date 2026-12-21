@@ -4,14 +4,14 @@
 Caption command copies are bounded in this same cave.
 
 - Original sha256 `10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80`
-- Patched sha256 `ecdbab6ab99e3de17b708f7dd07a72ab656edcb390795ffbb52a6f7e6f7e4463`
+- Patched sha256 `7decd887c3fc6fc77011dc9402955d50f330646cc4e9bc15c13306db7d66f73c`
 - Original size `7747528` patched size `8025600`
-- Code section `.sbc` VA `0x108a3000` file `0x760e00` bytes `55628`
-- Data section `.sbd` VA `0x108b3000` file `0x76e800` bytes `232772`
-- SizeOfImage `0x8ec000` checksum `0x7affab`
+- Code section `.sbc` VA `0x108a3000` file `0x760e00` bytes `55756`
+- Data section `.sbd` VA `0x108b3000` file `0x76e800` bytes `232746`
+- SizeOfImage `0x8ec000` checksum `0x7aecc6`
 - Authenticode directory cleared. The original signature cannot cover a patched image.
 
-- Code capacity used `55628` of `65535` bytes, `9907` remaining
+- Code capacity used `55756` of `65535` bytes, `9779` remaining
 
 ### Linked client contributions
 
@@ -44,10 +44,10 @@ Caption command copies are bounded in this same cave.
 | `sha256.o` | 993 |
 | `upd_mem.o` | 167 |
 | `upd.o` | 9107 |
-| `upd_win.o` | 6452 |
+| `upd_win.o` | 6479 |
 | `ed25519.o` | 5577 |
-| `constants, GOT and alignment` | 6241 |
-| Total | 55628 |
+| `constants, GOT and alignment` | 6342 |
+| Total | 55756 |
 
 ### Hook changes
 
