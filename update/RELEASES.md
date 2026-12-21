@@ -2,6 +2,10 @@
 
 Run commands from the checkout root. The pipeline targets the existing FIDO client and its two-member ZIP. The installed client continues to check LAN first, then GitHub, and only installs a newer offer on a click. Legacy clients that only accept Minisign need a compatible manual installation.
 
+## Inspect release state
+
+Run `python3 update/pipeline.py status` to see the checkout version and commit, local dev manifest, selected bundle, payload hash and signature progress. This reads local files only. It cannot confirm what a running server, GitHub or an installed game is using. A selected bundle can remain after promotion. A changed commit or news file makes it stale for another promotion. Run verify separately for the full client test.
+
 ## First use
 
 - Use the normal 32-bit client build environment, Python with cryptography, GCC with 32-bit libraries, and the enrolled public metadata. Hardware signing uses fido2-token, fido2-assert and setsid. Keep enrollment records local.

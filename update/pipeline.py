@@ -384,8 +384,43 @@ def promote():
         print("Review and commit update/news.json before the next release.")
 
 
+def status():
+    """Report local files only. Never contact a release destination or signer."""
+    version, label = common.read_version()
+    result = {"checkout": {"version": version, "label": label, "commit": _git("rev-parse", "HEAD")},
+              "local_dev": None, "pending": None}
+    current = common.UPDATE / "current"
+    if not current.exists():
+        current = common.UPDATE / "dev"
+    manifest = current / "manifest.json"
+    if manifest.is_file():
+        doc = json.loads(manifest.read_bytes())
+        result["local_dev"] = {key: doc.get(key) for key in ("version", "label", "sha256")}
+    if not stage().is_dir():
+        return result
+    pending = result["pending"] = {"bundle": stage().resolve().name}
+    try:
+        folder, info, blob, docs = load_stage()
+        pending.update(mode=info["mode"], version=info["version"], commit=info["commit"],
+                       sha256=hashlib.sha256(blob).hexdigest(), signatures={})
+        keys = common.load_fido_keys()
+        for name, data in docs.items():
+            sig = folder / (name + ".insig")
+            if sig.exists():
+                publish.verify(data, sig.read_bytes(), keys)
+                pending["signatures"][name] = "valid"
+            else:
+                pending["signatures"][name] = "missing"
+    except (SystemExit, OSError, ValueError, KeyError) as exc:
+        pending["error"] = str(exc)
+    return result
+
+
 def main():
     args = sys.argv[1:]
+    if args == ["status"]:
+        print(json.dumps(status(), indent=2))
+        return
     build = None
     if len(args) >= 3 and args[-2] == "--build" and args[0] in ("dev", "all", "inventory"):
         build = Path(args[-1]).resolve(strict=True)
@@ -408,7 +443,7 @@ def main():
         elif args == ["promote"]:
             promote()
         else:
-            raise SystemExit("usage: pipeline.py dev [--build DIR] | all CHANGES.txt [--build DIR] | sign DEVICE | verify | promote | inventory [--build DIR]")
+            raise SystemExit("usage: pipeline.py status | dev [--build DIR] | all CHANGES.txt [--build DIR] | sign DEVICE | verify | promote | inventory [--build DIR]")
 
 
 if __name__ == "__main__":

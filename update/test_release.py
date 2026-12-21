@@ -86,6 +86,41 @@ class ReleaseTest(unittest.TestCase):
             pipeline.prepare("dev", build=self.root)
         self.assertEqual(pipeline.load_stage()[2], self.blob)
 
+    def test_signing_resume_and_status(self):
+        self.assertIsNone(pipeline.status()["pending"])
+        pipeline.prepare("dev")
+        def interrupt(message, device):
+            if self.calls:
+                raise OSError("key disconnected")
+            return self.sign(message, device)
+        with patch.object(sign_manifest, "sign", interrupt):
+            with self.assertRaises(OSError):
+                pipeline.sign_stage("fake")
+        pending = pipeline.status()["pending"]
+        self.assertEqual(sorted(pending["signatures"].values()), ["missing", "valid"])
+        pipeline.sign_stage("fake")
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(set(pipeline.status()["pending"]["signatures"].values()), {"valid"})
+        (pipeline.stage() / "news.json.insig").write_bytes(b"broken")
+        self.assertIn("error", pipeline.status()["pending"])
+        with self.assertRaises(SystemExit):
+            pipeline.sign_stage("fake")
+
+    def test_github_done_before_dev_interruption(self):
+        pipeline.prepare("all", self.notes)
+        pipeline.sign_stage("fake")
+        with patch.object(pipeline, "upload_github") as github:
+            with patch.object(pipeline, "switch", side_effect=OSError("interrupted dev activation")):
+                with self.assertRaises(OSError):
+                    pipeline.promote()
+            self.assertIsNone(pipeline.status()["local_dev"])
+            self.assertFalse(common.NEWS_FILE.exists())
+            pipeline.promote()
+            self.assertEqual(github.call_count, 2)
+            self.assertEqual(github.call_args_list[0], github.call_args_list[1])
+        self.assertEqual(pipeline.status()["local_dev"]["version"], self.version)
+        self.assertEqual(common.NEWS_FILE.read_bytes(), (pipeline.stage() / "news.json").read_bytes())
+
     def test_contract(self):
         pipeline.prepare("all", self.notes)
         self.assertFalse((self.root / "current").exists())
