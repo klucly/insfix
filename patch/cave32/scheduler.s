@@ -6,48 +6,28 @@ rules_reset:
     mov dword ptr [ebx + qtail - vars], 0
     ret
 
-# Rebuild pending indices after the pool has moved. Clobbers esi and edi.
+# C owns the ring indices and queued flags. Keep Steam handles here.
+.macro rules_call target, bytes
+    lea eax, [ebx + queue - vars]
+    push eax
+    lea eax, [ebx + qhead - vars]
+    push eax
+    call \target
+    add esp, \bytes
+.endm
+
 rules_requeue:
-    mov dword ptr [ebx + qhead - vars], 0
-    mov dword ptr [ebx + qtail - vars], 0
-    xor esi, esi
-rules_next_row:
-    cmp esi, [ebx + count - vars]
-    jge rules_queued
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    and dword ptr [edi + O_FLAGS], ~F_QUEUED
-    call enqueue
-    inc esi
-    jmp rules_next_row
-rules_queued:
+    push dword ptr [ebx + count - vars]
+    lea eax, [ebx + tab - vars]
+    push eax
+    rules_call rules_rebuild, 16
     ret
 
 # esi = table index, edi = row, ebx = vars.
 enqueue:
-    test dword ptr [edi + O_FLAGS], F_PL
-    jnz eq_out
-    test dword ptr [edi + O_FLAGS], F_QUEUED
-    jnz eq_out
-    test dword ptr [edi + O_FLAGS], F_FLY
-    jnz eq_out
-    cmp dword ptr [edi + O_ENTRY], 0
-    jne eq_go
-    cmp dword ptr [edi + O_ENTRY2], 0
-    jz eq_out
-eq_go:
-    mov eax, [ebx + qtail - vars]
-    mov ecx, eax
-    inc ecx
-    and ecx, 511
-    cmp ecx, [ebx + qhead - vars]
-    je eq_out
-    mov edx, eax
-    shl edx, 2
-    mov [ebx + edx + queue - vars], esi
-    mov [ebx + qtail - vars], ecx
-    or dword ptr [edi + O_FLAGS], F_QUEUED
-eq_out:
+    push esi
+    push edi
+    rules_call rules_push, 16
     ret
 
 .globl pump
@@ -135,16 +115,12 @@ pu_loop:
     call rules_busy
     test eax, eax
     jnz pu_done
-    mov eax, [ebx + qhead - vars]
-    mov ecx, eax
-    inc eax
-    and eax, 511
-    mov [ebx + qhead - vars], eax
-    shl ecx, 2
-    mov esi, [ebx + ecx + queue - vars]
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    and dword ptr [edi + O_FLAGS], 0xfffffffd
+    lea eax, [ebx + tab - vars]
+    push eax
+    rules_call rules_pop, 12
+    mov edi, eax
+    test edi, edi
+    jz pu_done
     # Only the open page's live widget is queried. The other page's entry,
     # and any entry left behind by a destroyed menu, is not read.
     mov ecx, [ebx + list - vars]
@@ -411,33 +387,6 @@ ipi_out:
     pop edi
     pop esi
     pop ebx
-    ret
-
-# ebx = vars. eax = 1 when some saved row still has an entry object.
-# Preserves ebx, ebp.
-any_entry:
-    push esi
-    push edi
-    xor esi, esi
-ae_loop:
-    cmp esi, [ebx + count - vars]
-    jge ae_no
-    imul edi, esi, ESIZE
-    lea edi, [ebx + edi + tab - vars]
-    cmp dword ptr [edi + O_ENTRY], 0
-    jne ae_yes
-    cmp dword ptr [edi + O_ENTRY2], 0
-    jne ae_yes
-    inc esi
-    jmp ae_loop
-ae_yes:
-    mov eax, 1
-    jmp ae_out
-ae_no:
-    xor eax, eax
-ae_out:
-    pop edi
-    pop esi
     ret
 
 # eax = pointer to a curtime stamp. eax = 1 when that stamp is at least
