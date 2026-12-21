@@ -121,6 +121,16 @@ Close the game before using [the recovery commands](../README.md#verify-repair-o
 
 For a disconnected installation put the signed `manifest.json`, `manifest.json.insig` and numbered ZIP together in a directory and run `InsFix.exe install --bundle DIR`. Use `--game DIR` to select a game root explicitly. Test on a disposable directory with the supported original DLLs. Confirm all hashes and launch the installed version separately.
 
+### Check an in-game upgrade on Proton
+
+Use two compatible inventory releases with distinct helper builds. Include an extra test asset in the second inventory so rollback also exercises removal. Save the first release's installed hashes, receipt and helper digest. Keep the development server isolated and log the requests.
+
+1. Launch the first build. Confirm the menu offers the second and no ZIP has been fetched. Click Update once. For a small package, expect one ZIP request and **Exit game to update**. Confirm the installed files, receipt and helper are unchanged until exit.
+2. Quit normally. Check all managed files, the new receipt and the helper against the second package. Confirm the request files are gone. Relaunch, check the version and **Up to date**, then close the game and run `InsFix.exe verify`.
+3. Run `InsFix.exe rollback` and `InsFix.exe verify`. Compare against the first release, including the exact receipt. The extra asset should be absent and the second helper should remain. A second rollback should restore the second release.
+
+On Proton 9 an open handle to the previous receipt can prevent replacement even with Windows delete sharing enabled. An installation from stock does not exercise this case. Always include an upgrade with an existing receipt.
+
 ## Offline checks
 
 ```sh
@@ -133,4 +143,6 @@ The Rust tests cover patch decoding and interrupted transactions. The client sui
 
 For a local build comparison run `python3 -B update/check_builds.py --models /path/to/model-corpus`. Supply `--pristine DIR` if needed. It compares two isolated full builds and a client-only build, checks PE metadata, compares the two patch archives and tests both destinations with disposable software signatures. It compares all reconstructed files with the verified outputs.
 
-Add `--wine` to test the Windows launch adapter in a disposable headless Wine prefix. A temporary stand-in game process starts a helper with fixture credentials, stays open briefly, then exits. The test builds two helpers with disposable trust keys and checks signed replacement, installation, verification, repair and removal. It uses no live Steam installation or hardware key.
+The release suite replays the on-disk state before receipt replacement and between the two renames of each backup directory. It checks recovery of the signed release and the prior rollback point.
+
+Add `--wine` to test the Windows launch adapter in a disposable headless Wine prefix. The test installs a signed baseline first. A temporary stand-in game process starts the helper, stays open briefly, then exits. The test checks helper and receipt replacement, rollback in both directions, verification, repair and removal. It uses no live Steam installation or hardware key.

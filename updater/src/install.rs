@@ -360,6 +360,8 @@ impl Game {
         if action == "uninstall" {
             ensure!(installed.is_some(), "no installation to remove");
             stock.retain(|key, _| active.contains(key));
+            // Proton can refuse to remove an open receipt even with FILE_SHARE_DELETE.
+            drop(prior);
             self.commit(&stock, None, None)?;
             return Ok("Original files restored.".into());
         }
@@ -431,7 +433,7 @@ impl Game {
             }
             target.insert(name.clone(), desired);
         }
-        let label = &envelope.manifest.label;
+        let label = envelope.manifest.label.clone();
         if verify {
             return Ok(format!("Verified InsFix {label}."));
         }
@@ -439,6 +441,8 @@ impl Game {
         // can be dropped when the transaction commits.
         stock.retain(|path, _| names.contains(path));
         target.insert(RECEIPT.to_owned(), Some(envelope.path.clone()));
+        // Release the old receipt before replacing it, just as on uninstall.
+        drop(prior);
         if action != "repair" || changed {
             self.commit(&target, helper, added.then_some(&stock))?;
         }

@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import subprocess
 import unittest
@@ -394,6 +395,74 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(dll.read_bytes(), self.payload[publish.CLIENT])
         run("uninstall")
         self.assertEqual(dll.read_bytes(), self.originals[publish.CLIENT])
+
+    def test_interrupted_inventory_update(self):
+        game = self.root / "test game"
+        client_check.stock(game, client_check.INPUTS)
+        header = self.root / "upd_embed.h"
+        publish.embed.write_key_header(header, self.keys)
+        exe = publish.compile_helper(header, windows=False)
+        state = game / ".insfix"
+        receipt = state / "installed"
+        added = "insurgency/html/temporary.txt"
+        changed = {**self.payload, added: b"new asset",
+                   publish.CLIENT: self.originals[publish.CLIENT][:-4] + b"next"}
+        expanded = publish.archive(changed, self.originals, self.helper, (*publish.FILES, added))
+
+        def run(*args):
+            subprocess.run([exe, *args, "--game", game], check=True)
+
+        def install(number, blob):
+            docs = publish.documents(["dev"], number, self.label, blob, common.canonical_news([]))
+            message = docs["dev/manifest.json"]
+            (self.root / "manifest.json").write_bytes(message)
+            (self.root / "manifest.json.insig").write_bytes(self.sign(message, "fixture"))
+            (self.root / f"{number}.zip").write_bytes(blob)
+            run("update", "--bundle", self.root)
+
+        def snapshot(directory):
+            return {p.name: p.read_bytes() for p in directory.iterdir()}
+
+        install(1, self.blob)
+        before = receipt.read_bytes()
+        snapshots = {name: snapshot(state / name) for name in ("stock", "previous")}
+        for name in snapshots:
+            shutil.copytree(state / name, self.root / name)
+
+        # The final rename turns pending into previous. Use the real journal
+        # and signed releases to replay interruptions without a timing race.
+        for point in ("before receipt", "rotating stock", "rotating previous"):
+            with self.subTest(point=point):
+                install(2, expanded)
+                self.assertNotEqual(receipt.read_bytes(), before)
+                self.assertEqual((game / added).read_bytes(), changed[added])
+                (state / "previous").rename(state / "pending")
+                prior = "previous.old" if point == "rotating previous" else "previous"
+                shutil.copytree(self.root / "previous", state / prior)
+                if point != "rotating previous":
+                    (state / "stock").rename(state / "stock.next")
+                if point == "before receipt":
+                    receipt.write_bytes(before)
+                    shutil.copytree(self.root / "stock", state / "stock")
+                else:
+                    shutil.copytree(self.root / "stock", state / "stock.old")
+                run("verify")
+                self.assertEqual(receipt.read_bytes(), before)
+                self.assertFalse((game / added).exists())
+                for name in publish.FILES:
+                    self.assertEqual((game / name).read_bytes(), self.payload[name], name)
+                for name, saved in snapshots.items():
+                    self.assertEqual(snapshot(state / name), saved)
+                for name in ("pending", "stock.next", "stock.old", "previous.old"):
+                    self.assertFalse((state / name).exists(), name)
+
+        # The interrupted attempts must not consume the existing rollback.
+        run("rollback")
+        self.assertFalse(receipt.exists())
+        self.assertEqual((game / publish.CLIENT).read_bytes(), self.originals[publish.CLIENT])
+        run("rollback")
+        run("verify")
+        self.assertEqual(receipt.read_bytes(), before)
 
     def test_inventory_transitions_and_large_download(self):
         game = self.root / "test game"

@@ -180,7 +180,8 @@ impl Envelope {
 
     pub fn open(path: &Path) -> Result<Self> {
         // Read members from the very handle whose bytes passed verification.
-        // Permit atomic replacement of an installed receipt during commit.
+        // Allow delete sharing on Windows. The installer also closes the
+        // previous receipt before replacement for compatibility with Proton.
         let mut options = File::options();
         options.read(true);
         #[cfg(windows)]

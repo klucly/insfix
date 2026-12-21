@@ -21,7 +21,10 @@ int main(void) {
     struct win_ctx ctx = {.load=LoadLibraryExA,.proc=GetProcAddress,.close=CloseHandle};
     if (w_launch(&ctx)) return 1;
     Sleep(2000);
-    if (fopen(".insfix/installed", "rb") || fopen(".insfix/pending/hashes.json", "rb")) return 2;
+    if (fopen(".insfix/pending/hashes.json", "rb")) return 2;
+    FILE *menu = fopen("insurgency/html/news_home.html", "rb");
+    if (!menu || fgetc(menu) != '!' || fgetc(menu) != EOF) return 3;
+    fclose(menu);
     return 0;
 }
 """
@@ -52,12 +55,14 @@ def check(root, signers, pristine, expected):
         raise SystemExit("updater versions should be distinct")
     (game / "InsFix.exe").write_bytes(older)
     originals = {n: (pristine / n).read_bytes() for n in publish.DLLS}
-    package = publish.archive(expected, originals, successor)
-    msg = common.canonical_manifest(version, label, len(package), hashlib.sha256(package).hexdigest(),
-                                    f"{common.GITHUB_RELEASE_BASE}/{version}.zip")
-    sig = common.sign_assertion_software(msg, signers[0]["seed"], signers[0]["cred"])
-    for tail, data in [("json", msg), ("json.insig", sig), ("zip", package)]:
-        (game / "insurgency" / f"insfix-request.{tail}").write_bytes(data)
+
+    def request(number, files, helper):
+        package = publish.archive(files, originals, helper)
+        msg = common.canonical_manifest(number, label, len(package), hashlib.sha256(package).hexdigest(),
+                                        f"{common.GITHUB_RELEASE_BASE}/{number}.zip")
+        sig = common.sign_assertion_software(msg, signers[0]["seed"], signers[0]["cred"])
+        for tail, data in [("json", msg), ("json.insig", sig), ("zip", package)]:
+            (game / "insurgency" / f"insfix-request.{tail}").write_bytes(data)
 
     env.update(WINEPREFIX=str(root / "wine"), WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
     for name in ("DISPLAY", "WAYLAND_DISPLAY"):
@@ -67,6 +72,12 @@ def check(root, signers, pristine, expected):
         subprocess.run(["wine", *args], check=True, timeout=120, cwd=game, env=env)
         subprocess.run(["wineserver", "-w"], check=True, timeout=60, cwd=game, env=env)
 
+    # A fresh install alone cannot detect a locked receipt on replacement.
+    receipt = game / ".insfix/installed"
+    request(version - 1, {**expected, publish.HOME: b"!"}, older)
+    wine("InsFix.exe", "update", "--request")
+    before = receipt.read_bytes()
+    request(version, expected, successor)
     wine("insurgency.exe")
     if (game / "InsFix.exe").read_bytes() != successor:
         raise SystemExit("signed Windows helper upgrade failed")
@@ -79,6 +90,16 @@ def check(root, signers, pristine, expected):
         if (game / name).read_bytes() != expected[name]:
             raise SystemExit(f"Wine handoff failed for {name}")
     wine("InsFix.exe", "verify")
+    after = receipt.read_bytes()
+    if before == after or list((game / "insurgency").glob("insfix-request.*")):
+        raise SystemExit("Windows handoff did not commit the new receipt and consume the request")
+    for saved, menu in [(before, b"!"), (after, expected[publish.HOME])]:
+        wine("InsFix.exe", "rollback")
+        wine("InsFix.exe", "verify")
+        if receipt.read_bytes() != saved or (game / publish.HOME).read_bytes() != menu:
+            raise SystemExit("Windows rollback did not restore the matching release")
+        if (game / "InsFix.exe").read_bytes() != successor:
+            raise SystemExit("Windows rollback changed the upgraded helper")
     (game / publish.CLIENT).unlink()
     wine("InsFix.exe", "repair")
     if (game / publish.CLIENT).read_bytes() != expected[publish.CLIENT]:
@@ -87,4 +108,4 @@ def check(root, signers, pristine, expected):
     for name in publish.DLLS:
         if (game / name).read_bytes() != (pristine / name).read_bytes():
             raise SystemExit(f"Wine uninstall failed for {name}")
-    print("Win32 launch, wait, helper replacement, install, verify, repair and uninstall passed.")
+    print("Win32 launch, wait, helper and receipt replacement, rollback, repair and uninstall passed.")
