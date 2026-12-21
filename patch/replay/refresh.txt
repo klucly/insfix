@@ -1,0 +1,22 @@
+master request state=1 gate=0 pending=0 rows=[1,17,42][2,17,43] vector=01 shown=11
+refresh-during-master state=1 gate=1 pending=0 rows=[1,145,42][2,145,43] vector= shown=00
+frame 0 deselect(0) state=1 gate=1 pending=0 rows=[1,145,42][2,145,43] vector= shown=00
+complete state=2 gate=1 pending=0 rows=[1,145,42][2,145,43] vector= shown=00
+frame 1 ping(1) answer(101) cancel(101) state=2 gate=1 pending=0 rows=[1,17,55][2,145,43] vector=0 shown=10
+frame 2 ping(2) state=2 gate=1 pending=102 rows=[1,17,55][2,145,43] vector=0 shown=10
+frame 200 state=2 gate=1 pending=102 rows=[1,17,55][2,145,43] vector=0 shown=10
+delayed answer(102) state=2 gate=1 pending=0 rows=[1,17,55][2,17,33] vector=0 shown=10
+frame 201 sort state=2 gate=0 pending=0 rows=[1,17,55][2,17,33] vector=10 shown=11
+untagged rules(1) state=2 gate=0 pending=201 rows=[1,20,55][2,17,33] vector=10 shown=11
+refresh-within-window state=2 gate=1 pending=201 rows=[1,148,55][2,145,33] vector= shown=00
+frame 500 state=2 gate=1 pending=201 rows=[1,148,55][2,145,33] vector= shown=00
+rules-reply cancel(201) state=2 gate=1 pending=0 rows=[1,145,55][2,145,33] vector= shown=00
+frame 1000 ping(1) state=2 gate=1 pending=101 rows=[1,145,55][2,145,33] vector= shown=00
+frame 3999 state=2 gate=1 pending=101 rows=[1,145,55][2,145,33] vector= shown=00
+frame 4000 cancel(101) ping(2) state=2 gate=1 pending=102 rows=[1,145,55][2,145,33] vector= shown=00
+second-only answer(102) state=2 gate=1 pending=0 rows=[1,145,55][2,17,33] vector= shown=00
+frame 4100 drop(0) state=2 gate=0 pending=0 rows=[2,17,33] vector=1 shown=01
+refresh-no-answers state=2 gate=1 pending=0 rows=[2,145,33] vector= shown=00
+frame 5000 ping(2) state=2 gate=1 pending=102 rows=[2,145,33] vector= shown=00
+frame 8000 cancel(102) drop(1) state=2 gate=0 pending=0 rows= vector= shown=00
+empty-master request restored=1 paint=1 sends=5 cancels=4 drops=2

@@ -1,0 +1,12 @@
+cache missing count=0 guard=0
+cache SBX1 count=2 guard=0
+cache SBX2 count=512 guard=0
+cache roundtrip bytes=114700
+cache oversize count=0 guard=0
+cache zero count=0 guard=0
+cache bad-header count=0 guard=0
+cache single count=1 guard=0
+cache bad-tail count=0 guard=0
+cache short-trailer count=0 guard=0
+cache short-record count=0 guard=0
+cache short-header count=0 guard=0

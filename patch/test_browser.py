@@ -1,5 +1,6 @@
 """Replay synthetic Play events against the production x86 routines."""
 import difflib
+import re
 import subprocess
 import tempfile
 import unittest
@@ -26,12 +27,28 @@ def compile_replay(work):
         if base.count(original) != 1:
             raise ValueError(f"review changed game binding: {original}")
         base = base.replace(original, fake)
+    for symbol in ("IAT_CREATE", "IAT_MODNAME", "IAT_WRITE", "IAT_READ", "IAT_CLOSE",
+                   "IAT_LOG", "STEAM", "POSTRULE", "REQUEST", "R_CLEAR", "QSORT", "SETSEL", "SETPH"):
+        base, hits = re.subn(rf"(?m)^\.equ {symbol},\s*0x[0-9a-f]+$",
+                             f".equ {symbol}, fake_{symbol}", base)
+        if hits != 1:
+            raise ValueError(f"review changed game binding: {symbol}")
     (work / "cave32").mkdir(exist_ok=True)
     (work / "cave32/base.s").write_text(base)
+    for source, target, stub in (
+        ("scheduler.s", "jmp 0x10240355", "jmp replay_ping_tail"),
+        ("callbacks.s", "jmp 0x101e5f20", "jmp replay_frame_tail"),
+        ("visibility.s", "lea_va edx, 0x10650d20", "lea_va edx, replay_comparators"),
+    ):
+        code = (build.PATCH / "cave32" / source).read_text()
+        if code.count(target) != 1:
+            raise ValueError(f"review changed game continuation: {target}")
+        (work / "cave32" / source).write_text(code.replace(target, stub))
     subprocess.run(["as", "--32", "-I", build.PATCH, "-o", "adapter.o", FIXTURES / "adapter.s"],
                    cwd=work, check=True)
     subprocess.run(["gcc", "-m32", "-O2", "-Wall", "-Wextra", "-Werror", "-no-pie",
-                    FIXTURES / "scenarios.c", "adapter.o", "-o", "replay"], cwd=work, check=True)
+                    FIXTURES / "scenarios.c", FIXTURES / "cache.c", FIXTURES / "refresh.c",
+                    "adapter.o", "-o", "replay"], cwd=work, check=True)
     return work / "replay"
 
 
@@ -45,24 +62,36 @@ def compare(expected, actual):
 class BrowserReplay(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.expected = (FIXTURES / "expected.txt").read_text()
-        with tempfile.TemporaryDirectory(prefix="insfix-replay-") as tmp:
-            binary = compile_replay(Path(tmp))
-            cls.first, cls.second = [
-                subprocess.check_output([binary], text=True, timeout=5) for _ in range(2)
-            ]
+        tmp = tempfile.TemporaryDirectory(prefix="insfix-replay-")
+        cls.addClassCleanup(tmp.cleanup)
+        cls.binary = compile_replay(Path(tmp.name))
 
-    def test_repeatable(self):
-        compare(self.first, self.second)
+    def check_scenario(self, name, fixture):
+        expected = (FIXTURES / fixture).read_text()
+        traces = []
+        for _ in range(2):
+            result = subprocess.run([self.binary, name], cwd=self.binary.parent,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            traces.append(result.stdout)
+        compare(*traces)
+        compare(expected, traces[0])
 
-    def test_baseline(self):
-        compare(self.expected, self.first)
+    def test_filters(self):
+        self.check_scenario("filters", "expected.txt")
+
+    def test_cache(self):
+        self.check_scenario("cache", "cache.txt")
+
+    def test_refresh(self):
+        self.check_scenario("refresh", "refresh.txt")
 
     def test_mismatch(self):
-        changed = self.expected.replace("t=3000 timeout=1", "t=3000 timeout=0")
-        self.assertNotEqual(changed, self.expected)
+        expected = (FIXTURES / "expected.txt").read_text()
+        changed = expected.replace("t=3000 timeout=1", "t=3000 timeout=0")
+        self.assertNotEqual(changed, expected)
         with self.assertRaisesRegex(AssertionError, r"\+t=3000 timeout=1"):
-            compare(changed, self.first)
+            compare(changed, expected)
 
 
 if __name__ == "__main__":

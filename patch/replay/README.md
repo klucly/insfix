@@ -2,12 +2,16 @@
 
 Run `python3 patch/test_browser.py -v` from the checkout root. This requires GNU as, GCC with 32-bit libc and an environment that can execute i386 binaries. The test uses synthetic inputs and needs no game installation, Steam, signing metadata or network.
 
-[adapter.s](adapter.s) includes the production assembly and exposes selected routines to [scenarios.c](scenarios.c). In temporary files the runner redirects the game clock, ASCII case comparison and panel visibility calls. If a binding changes, review the adapter before updating its address. An unexpected call into the updater or spam service traps.
+The [runner](../test_browser.py) builds [adapter.s](adapter.s) with the production assembly. It redirects game addresses and continuations in temporary source copies. The [fixture layouts](browser.h) model the fields touched by each scenario. Each scenario runs in two fresh processes. Their ordered outputs must agree with each other and the reviewed reference trace. Review the first differing event before changing expectations. Preserve the traces during mechanical refactoring.
 
-[expected.txt](expected.txt) records behavior from commit ef9b220. Two fresh processes must agree with each other and the baseline. Review the first differing event before changing expectations. Preserve the trace during mechanical refactoring.
+## Scenarios
 
-- Playlist snapshots report each synthetic row as `id=[playlist,mode,flags]=>match`. A match is one filter decision. Other filters can still hide the row.
-- Visibility events record `call(panel,child,show)` and the two mock panels' visibility after each event. The fixture supplies the waiting flag and panel handles directly.
-- Timing events show the ping timeout and full refresh decisions at simulated game times in milliseconds. The fixture supplies the previous request stamp.
+- [Filters](scenarios.c) use [expected.txt](expected.txt) from ef9b220. A playlist snapshot records each row as `id=[playlist,mode,flags]=>match`. A match is one filter decision. The two-page case supplies the waiting flag directly and records panel visibility calls. Timing cases check the three-second ping and thirty-second refresh boundaries.
+- [Cache](cache.c) uses [cache.txt](cache.txt) from the runtime at 524f578. In-memory Win32 operations exercise the real file paths, reader and writer. Independent byte fixtures verify SBX1 conversion to SBX2 and both 512-row SBX2 outputs. The test checks missing, malformed and truncated files, count limits, single-load behavior and skipped empty saves.
+- [Refresh](refresh.c) uses [refresh.txt](refresh.txt) from the same runtime. It drives the refresh, request, completion, frame, ping and rules hooks. Cases include a refresh during master arrival, immediate and delayed replies, reentrant ticks, a pending rules query, cancellation, compaction, zero answers and cache recovery after an empty master reply. Run just this scenario with `python3 patch/test_browser.py BrowserReplay.test_refresh`.
 
-This suite does not run Steam callbacks, the full scheduler, cache I/O, sorting, selection or real UI rendering. Keep integration and performance testing separate.
+The refresh trace records elapsed milliseconds, browser state, ping gate, pending handle, rows as `[synthetic ID,flags,ping]`, visible child indices in order and two visibility bits. The first row starts selected. The panel records deselection and disposal. A mock ascending ping comparator sorts the keys prepared by the assembly.
+
+## Limits
+
+The host seeds master arrival flags and initial widgets. The test exercises callback handling with simulated Steam dispatch, a synthetic clock, simplified panels and in-memory files. It stops at deferred paint after cache recovery. Native widget creation, real network timing, the stock comparator, disk failures, rendered layout and gameplay still require separate testing.

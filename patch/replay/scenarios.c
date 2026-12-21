@@ -1,28 +1,9 @@
 /* Fixed, synthetic Play inputs. No Steam, network, or game files. */
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "browser.h"
 #include <strings.h>
 
-struct page { char pad[0x2d5], playlist[128]; };
 struct item { char pad[0xec], tags[128]; };
-struct row {
-    char pad[8];
-    unsigned flags;
-    void *entry;
-    int handle;
-    void *panel;
-    char rest[116], playlist[64], mode[32];
-    int handle2;
-    void *panel2, *entry2;
-    char tail[4];
-};
-_Static_assert(sizeof(struct row) == 252, "browser row size");
-struct clock_data { char pad[12]; float now; };
 struct clock_data *replay_globals;
-extern struct page *mm;
-extern float full_time;
-extern unsigned char full_ok;
 extern void replay_tags(const struct item *, struct row *);
 extern int replay_match(const char *, const char *);
 extern int replay_due(void);
@@ -100,25 +81,16 @@ static void playlists(void) {
     }
 }
 
-/* A list points to its panel at +0x194. Each child occupies 16 bytes. */
-struct child { void *widget; char pad[12]; };
-struct panel {
-    char pad[0x18c];
-    struct child *children;
-    int count;
-    char unused[24];
-    int last;
-};
-struct view { char pad[0x194]; struct panel *panel; };
-extern struct view *list, *pass_list;
-extern unsigned char ping_gate;
 extern void replay_show(struct row *, int);
 static struct panel panels[2];
 static int visible[2];
 
 __attribute__((thiscall, force_align_arg_pointer))
 void replay_showhide(struct panel *p, int index, int show) {
-    if (p != panels && p != panels + 1) abort();
+    if (p != panels && p != panels + 1) {
+        refresh_visibility(p, index, show);
+        return;
+    }
     int id = p == panels ? 0 : 1;
     if (index != id) abort();
     visible[id] = show;
@@ -193,7 +165,12 @@ static void deadlines(void) {
     printf("no-clock stamp=%.0f timeout=%d due=%d\n", ping, expired, replay_due());
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    setbuf(stdout, NULL);
+    if (argc != 2) return 2;
+    if (!strcmp(argv[1], "cache")) { cache_tests(); return 0; }
+    if (!strcmp(argv[1], "refresh")) { refresh_tests(); return 0; }
+    if (strcmp(argv[1], "filters")) return 2;
     playlists();
     page_switch();
     deadlines();
