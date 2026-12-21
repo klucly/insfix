@@ -65,6 +65,7 @@ load_cache:
     push esi
     push edi
     push ebp
+    push 0  # Local record width for this load only.
     lea esi, [ebx + s_txt - vars]
     call build_path
     test eax, eax
@@ -98,10 +99,10 @@ load_cache:
     je lc_v1
     cmp dword ptr [ebx + scratch - vars], 0x32584253
     jne lc_bad
-    mov byte ptr [ebx + in_list - vars], 1
+    mov dword ptr [esp], 224
     jmp lc_count
 lc_v1:
-    mov byte ptr [ebx + in_list - vars], 0
+    mov dword ptr [esp], 192
 lc_count:
     mov edx, [ebx + scratch + 4 - vars]
     cmp edx, 1
@@ -114,26 +115,18 @@ lc_rec:
     cmp esi, [ebx + count - vars]
     jge lc_tail
     mov dword ptr [ebx + nread - vars], 0
+    mov ecx, [esp]
     push 0
     lea eax, [ebx + nread - vars]
     push eax
-    mov eax, 192
-    cmp byte ptr [ebx + in_list - vars], 0
-    je lc_wide
-    mov eax, 224
-lc_wide:
-    push eax
+    push ecx
     lea eax, [ebx + scratch - vars]
     push eax
     push ebp
     call_iat IAT_READ
     test eax, eax
     jz lc_bad
-    mov eax, 192
-    cmp byte ptr [ebx + in_list - vars], 0
-    je lc_wcmp
-    mov eax, 224
-lc_wcmp:
+    mov eax, [esp]
     cmp [ebx + nread - vars], eax
     jne lc_bad
     imul eax, esi, ESIZE
@@ -188,7 +181,7 @@ lc_zz:
     call copy_cap
     pop edx
     pop esi
-    cmp byte ptr [ebx + in_list - vars], 0
+    cmp dword ptr [esp], 192
     jz lc_nomode
     push esi
     push edx
@@ -220,7 +213,7 @@ lc_tail:
     cmp dword ptr [ebx + nread - vars], 4
     jne lc_bad
     mov eax, 0x31584253
-    cmp byte ptr [ebx + in_list - vars], 0
+    cmp dword ptr [esp], 192
     je lc_tcmp
     mov eax, 0x32584253
 lc_tcmp:
@@ -232,10 +225,7 @@ lc_close:
     push ebp
     call_iat IAT_CLOSE
 lc_end:
-    # in_list was the wide-record flag for this load. Leaving it set makes
-    # the next rebuild skip its sort. The early return above does not come
-    # through here, and it does not use that flag.
-    mov byte ptr [ebx + in_list - vars], 0
+    add esp, 4
     pop ebp
     pop edi
     pop esi

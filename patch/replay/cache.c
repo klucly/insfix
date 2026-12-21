@@ -135,6 +135,19 @@ void cache_tests(void) {
     load("short-record", 0);
     files[TXT].size = 7;
     load("short-header", 0);
+    /* A cache read must not alias the master callback guard. */
+    for (int version = 1; version <= 2; ++version) {
+        fixture(&files[TXT], version, 1);
+        for (int truncated = 0; truncated < 2; ++truncated) {
+            files[TXT].size -= truncated;
+            loaded = count = 0;
+            in_list = 1;
+            replay_load();
+            assert(in_list == 1 && count == (unsigned)!truncated && !active);
+        }
+    }
+    in_list = 0;
+    files[TXT].size = 7;
     unsigned before = writes;
     replay_save();
     assert(!active && writes == before && files[TXT].size == 7);

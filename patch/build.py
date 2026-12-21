@@ -549,6 +549,8 @@ def assemble(source_root):
         raise SystemExit("cave data is missing sv_playlist")
     if sym.get("base") != CODE_VA or sym.get("vars") != DATA_VA:
         raise SystemExit(f"link addresses drifted: {sym.get('base'):#x} {sym.get('vars'):#x}")
+    if sym.get("in_list") != DATA_VA + 11:
+        raise SystemExit("master callback guard moved")
     if sym.get("spam_state_end", 0) - sym.get("spam_state", 0) != 2064:
         raise SystemExit("spam_state size drifted from struct spam_state")
     if sym.get("spam_on", 0) - sym.get("spam_state", 0) != 2060:
