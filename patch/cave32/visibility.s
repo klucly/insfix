@@ -207,11 +207,8 @@ rv_any_next:
     inc ecx
     jmp rv_any
 rv_any_done:
-    # should_show reads in_list as "some row has a playlist". The master
-    # reply flag is saved across that and restored before the column sort.
-    mov cl, [ebx + in_list - vars]
-    mov byte ptr [ebp - 12], cl
-    mov byte ptr [ebx + in_list - vars], al
+    # Keep the pool snapshot private across panel and filter callbacks.
+    mov [ebp - 12], eax
     xor ecx, ecx
     mov dword ptr [ebp - 16], 0
     mov dword ptr [ebp - 20], 0
@@ -226,6 +223,7 @@ rv_scan:
     test edx, edx
     jz rv_scan_miss
     mov dword ptr [ebp - 32], 1
+    push dword ptr [ebp - 12]
     call should_show
     test eax, eax
     jz rv_scan_next
@@ -296,8 +294,6 @@ rv_foreign_leave:
     # Steam is still delivering this page and no saved row is bound to it.
     # Leave that vector alone. The arrival pass tries again on the next one.
     mov byte ptr [ebx + arrival_kept - vars], 1
-    mov al, [ebp - 12]
-    mov byte ptr [ebx + in_list - vars], al
     jmp rv_pop
 rv_owned:
     # During the reply, a row we want whose widget is not ready stays out of
@@ -341,6 +337,7 @@ rv_add:
     test edx, edx
     jz rv_next
     mov [ebp - 40], eax
+    push dword ptr [ebp - 12]
     call should_show
     test eax, eax
     jz rv_next
@@ -365,9 +362,7 @@ rv_next:
     inc ecx
     jmp rv_add
 rv_sort:
-    mov al, [ebp - 12]
-    mov byte ptr [ebx + in_list - vars], al
-    test al, al
+    cmp byte ptr [ebx + in_list - vars], 0
     jnz rv_out
     cmp byte ptr [ebx + no_sort - vars], 0
     jne rv_out
@@ -626,8 +621,6 @@ keep_shown:
     jz ks_out
     mov [ebp - 16], eax
     lea esi, [eax + 0x1b4]
-    movzx eax, byte ptr [ebx + in_list - vars]
-    mov [ebp - 12], eax
     xor eax, eax
     xor ecx, ecx
 ks_any:
@@ -642,7 +635,7 @@ ks_any_next:
     inc ecx
     jmp ks_any
 ks_flag:
-    mov byte ptr [ebx + in_list - vars], al
+    mov [ebp - 12], eax
     mov dword ptr [ebp - 4], 0
     mov dword ptr [ebp - 8], 0
 ks_loop:
@@ -657,6 +650,7 @@ ks_loop:
     call find_by_handle
     test edi, edi
     jz ks_drop
+    push dword ptr [ebp - 12]
     call should_show
     test eax, eax
     jz ks_drop
@@ -674,8 +668,6 @@ ks_drop:
 ks_done:
     mov eax, [ebp - 4]
     mov [esi + 0xc], eax
-    mov eax, [ebp - 12]
-    mov byte ptr [ebx + in_list - vars], al
 ks_out:
     mov esp, ebp
     pop ebp

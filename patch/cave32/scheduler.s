@@ -1064,6 +1064,9 @@ bp_loop:
     mov eax, [ebx + list - vars]
     cmp eax, [ebx + pass_list - vars]
     jne bp_bound
+    # During a master callback unknown rows use the binding fallback below.
+    movzx eax, byte ptr [ebx + in_list - vars]
+    push eax
     call should_show
     test eax, eax
     jnz bp_mark

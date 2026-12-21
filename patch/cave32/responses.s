@@ -556,9 +556,7 @@ as_any_next:
     inc ecx
     jmp as_any
 as_flag:
-    mov cl, [ebx + in_list - vars]
-    push ecx
-    mov byte ptr [ebx + in_list - vars], al
+    push eax  # Snapshot for the entire walk.
     xor esi, esi
 as_loop:
     cmp esi, [ebx + count - vars]
@@ -572,6 +570,7 @@ as_loop:
     call bind_get
     test edx, edx
     jz as_next
+    push dword ptr [esp]
     call should_show
     xor ecx, ecx
     test al, al
@@ -582,8 +581,7 @@ as_next:
     inc esi
     jmp as_loop
 as_restore:
-    pop ecx
-    mov byte ptr [ebx + in_list - vars], cl
+    add esp, 4
     pop ebp
     pop edi
     pop esi

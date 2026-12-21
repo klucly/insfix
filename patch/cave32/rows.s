@@ -560,7 +560,7 @@ om_out:
     pop ebx
     ret
 
-# edi = row, ebx = vars. in_list byte is 1 when any saved row has a playlist.
+# edi = row, ebx = vars. Stack argument: hide rows with unknown playlists.
 # eax = 1 to show. A row with no widget on this list stays off it.
 # A passing player check does not clear the page bit. hide_outside clears a
 # stale hide once the mode, password, official, mod, and player checks all
@@ -588,11 +588,11 @@ should_show:
     jz sh_no
     jmp sh_players
 sh_unknown:
-    cmp byte ptr [ebx + in_list - vars], 0
+    cmp dword ptr [esp + 4], 0
     jz sh_players
 sh_no:
     xor eax, eax
-    ret
+    ret 4
 sh_players:
     call mode_fail
     test eax, eax
@@ -611,10 +611,10 @@ sh_players:
     jz sh_no
     or dword ptr [edi + O_FLAGS], eax
     xor eax, eax
-    ret
+    ret 4
 sh_yes:
     mov eax, 1
-    ret
+    ret 4
 
 # eax = child index, ecx = panel. Drops that index from the visible vector.
 # The server that just arrived is the last entry. Preserves ebx, esi, edi, ebp.

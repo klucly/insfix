@@ -19,10 +19,12 @@ static struct page pages[2];
 static struct child slots[2][4];
 static int indices[2][4], shown[2][4];
 static unsigned char widgets[8][0x218];
-static int created;
+static int created, expected_guard;
 static struct { int min, max, password, official, mod, mode; } filters = {0, 48, 0, -1, -1, 1};
 
 METHOD int fake_KV_INT(void *self, const char *key, int fallback) {
+    /* A game call during filtering must observe the true master guard. */
+    assert(in_list == expected_guard);
     if (self == &filters.mode) return !strcmp(key, "hunt") ? filters.mode : fallback;
     assert(self == &filters);
     if (!strcmp(key, "require_maxplayers_max")) return filters.max;
@@ -128,6 +130,7 @@ void arrival_tests(void) {
     fake_ITEMCOPY(widget, item);
     int index = add(panels, 0, widget);
     replay_record(item, widget, &index, views);
+    expected_guard = 1;
     assert(count == 1 && in_list && tab[0].entry == widget);
     assert(!replay_arrival(item) && count == 1);
     snapshot("duplicate");
@@ -135,6 +138,7 @@ void arrival_tests(void) {
     item[0xa0] = 1;
     assert(!replay_arrival(item) && count == 2);
     replay_complete(views);
+    expected_guard = 0;
     replay_spawn();
     snapshot("password-hidden");
     filters.password = 1;
