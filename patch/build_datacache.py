@@ -15,8 +15,10 @@ import tempfile
 from pathlib import Path
 
 if __package__:
+    from .pe import align, pe_checksum, read_pristine, rva_to_off
     from .build_paths import INPUTS, ROOT, write_dll, PATCH, model_root
 else:
+    from pe import align, pe_checksum, read_pristine, rva_to_off
     from build_paths import INPUTS, ROOT, write_dll, PATCH, model_root
 
 PRISTINE = INPUTS / "bin/datacache.dll"
@@ -89,80 +91,8 @@ def run(cmd):
     subprocess.run(cmd, check=True)
 
 
-def pe_checksum(data, checksum_off):
-    total = 0
-    length = len(data)
-    even = length & ~1
-    for i in range(0, even, 2):
-        if i == checksum_off or i == checksum_off + 2:
-            word = 0
-        else:
-            word = data[i] | (data[i + 1] << 8)
-        total += word
-        total = (total & 0xFFFF) + (total >> 16)
-    if length & 1:
-        total += data[-1]
-        total = (total & 0xFFFF) + (total >> 16)
-    total = (total & 0xFFFF) + (total >> 16)
-    total = (total + length) & 0xFFFFFFFF
-    return total
-
-
-def parse_pe(data):
-    if data[:2] != b"MZ":
-        raise SystemExit("not a PE file")
-    e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
-    coff = e_lfanew + 4
-    machine, nsec, _, _, _, optsz, _ = struct.unpack_from("<HHIIIHH", data, coff)
-    opt = coff + 20
-    magic = struct.unpack_from("<H", data, opt)[0]
-    if magic != 0x10B or machine != 0x14C:
-        raise SystemExit("not a 32-bit PE")
-    image = struct.unpack_from("<I", data, opt + 28)[0]
-    sect_align = struct.unpack_from("<I", data, opt + 32)[0]
-    file_align = struct.unpack_from("<I", data, opt + 36)[0]
-    size_image = struct.unpack_from("<I", data, opt + 56)[0]
-    size_headers = struct.unpack_from("<I", data, opt + 60)[0]
-    checksum = struct.unpack_from("<I", data, opt + 64)[0]
-    return {
-        "coff": coff,
-        "opt": opt,
-        "nsec": nsec,
-        "sec": opt + optsz,
-        "image": image,
-        "sect_align": sect_align,
-        "file_align": file_align,
-        "size_image": size_image,
-        "size_headers": size_headers,
-        "checksum": checksum,
-        "checksum_off": opt + 64,
-        "sec_dir": opt + 96 + 4 * 8,
-        "reloc_dir": opt + 96 + 5 * 8,
-    }
-
-
-def sections_of(data, pe):
-    out = []
-    for i in range(pe["nsec"]):
-        o = pe["sec"] + i * 40
-        vsize, va, rawsize, rawptr = struct.unpack_from("<IIII", data, o + 8)
-        out.append((va, max(vsize, rawsize), rawptr))
-    return out
-
-
-def rva_to_off(data, pe, rva):
-    for va, span, rawptr in sections_of(data, pe):
-        if va <= rva < va + span:
-            return rawptr + (rva - va)
-    raise SystemExit(f"RVA {rva:#x} is not in a section")
-
-
-def align(value, boundary):
-    return (value + boundary - 1) & ~(boundary - 1)
-
-
 def cstr(data, pe, va):
-    off = rva_to_off(data, pe, va - IMAGE_BASE)
+    off = rva_to_off(pe, va - IMAGE_BASE)
     end = data.find(b"\0", off, off + 96)
     if end < 0:
         raise SystemExit(f"unterminated string at {va:#x}")
@@ -170,7 +100,7 @@ def cstr(data, pe, va):
 
 
 def struct_end(data, pe, desc, count, first):
-    off = rva_to_off(data, pe, desc - IMAGE_BASE)
+    off = rva_to_off(pe, desc - IMAGE_BASE)
     end = 0
     name0 = None
     for i in range(count):
@@ -266,7 +196,7 @@ def clear_overlapped_relocs(body, pe, spans):
     reloc_rva, reloc_size = struct.unpack_from("<II", body, pe["reloc_dir"])
     if reloc_rva == 0 or reloc_size == 0:
         return []
-    pos = rva_to_off(body, pe, reloc_rva)
+    pos = rva_to_off(pe, reloc_rva)
     end = pos + reloc_size
     cleared = []
     while pos + 8 <= end:
@@ -689,17 +619,11 @@ def append_notes(orig, new, old_size, new_size, size_image, checksum, log):
 
 
 def build():
-    original = PRISTINE.read_bytes()
-    digest = hashlib.sha256(original).hexdigest()
-    if digest != PRISTINE_SHA:
-        raise SystemExit(f"pristine datacache hash is {digest}")
-    pe = parse_pe(original)
-    if pe["image"] != IMAGE_BASE or pe["nsec"] != 4:
+    original, pe, digest = read_pristine(PRISTINE, PRISTINE_SHA, IMAGE_BASE)
+    if pe["nsec"] != 4:
         raise SystemExit("unexpected datacache image")
     if pe["size_headers"] < pe["sec"] + (pe["nsec"] + 1) * 40:
         raise SystemExit("no room for one section header")
-    if pe_checksum(original, pe["checksum_off"]) != pe["checksum"]:
-        raise SystemExit("checksum algorithm does not match the original DLL")
     assert_datadesc(original, pe)
 
     cert_off, cert_size = struct.unpack_from("<II", original, pe["sec_dir"])
@@ -710,7 +634,7 @@ def build():
 
     sym, code, obj = assemble()
     for _name, va, raw, symbol, n in SITES:
-        off = rva_to_off(original, pe, va - pe["image"])
+        off = rva_to_off(pe, va - pe["image"])
         got = original[off : off + n]
         if got.hex() != raw:
             raise SystemExit(f"bytes at {va:#x} are {got.hex()}, expected {raw}")
@@ -739,7 +663,7 @@ def build():
         dest = sym[symbol]
         rel = (dest - (va + 5)) & 0xFFFFFFFF
         new = bytes([0xE9]) + struct.pack("<I", rel) + b"\x90" * (n - 5)
-        off = rva_to_off(original, pe, va - pe["image"])
+        off = rva_to_off(pe, va - pe["image"])
         body[off : off + n] = new
         log.append(f"- `{va:#x}` {name} -> {symbol} {dest:#x} `{new.hex()}`")
     spans = [(va - pe["image"], va - pe["image"] + n, name) for name, va, _r, _s, n in SITES]

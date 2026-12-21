@@ -13,8 +13,10 @@ import tempfile
 from pathlib import Path
 
 if __package__:
+    from .pe import align, pe_checksum, read_pristine, rva_to_off
     from .build_paths import INPUTS, ROOT, write_dll, PATCH
 else:
+    from pe import align, pe_checksum, read_pristine, rva_to_off
     from build_paths import INPUTS, ROOT, write_dll, PATCH
 
 PRISTINE = INPUTS / "bin/engine.dll"
@@ -36,76 +38,6 @@ SITES = [
 
 def run(cmd):
     subprocess.run(cmd, check=True)
-
-
-def pe_checksum(data, checksum_off):
-    total = 0
-    length = len(data)
-    even = length & ~1
-    for i in range(0, even, 2):
-        if i == checksum_off or i == checksum_off + 2:
-            word = 0
-        else:
-            word = data[i] | (data[i + 1] << 8)
-        total += word
-        total = (total & 0xFFFF) + (total >> 16)
-    if length & 1:
-        total += data[-1]
-        total = (total & 0xFFFF) + (total >> 16)
-    total = (total & 0xFFFF) + (total >> 16)
-    total = (total + length) & 0xFFFFFFFF
-    return total
-
-
-def parse_pe(data):
-    if data[:2] != b"MZ":
-        raise SystemExit("not a PE file")
-    e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
-    if data[e_lfanew : e_lfanew + 4] != b"PE\0\0":
-        raise SystemExit("missing PE signature")
-    coff = e_lfanew + 4
-    machine, nsec, _, _, _, optsz, _ = struct.unpack_from("<HHIIIHH", data, coff)
-    opt = coff + 20
-    magic = struct.unpack_from("<H", data, opt)[0]
-    if magic != 0x10B or machine != 0x14C:
-        raise SystemExit("not a 32-bit PE")
-    image = struct.unpack_from("<I", data, opt + 28)[0]
-    sect_align = struct.unpack_from("<I", data, opt + 32)[0]
-    file_align = struct.unpack_from("<I", data, opt + 36)[0]
-    size_image = struct.unpack_from("<I", data, opt + 56)[0]
-    size_headers = struct.unpack_from("<I", data, opt + 60)[0]
-    checksum = struct.unpack_from("<I", data, opt + 64)[0]
-    ndd = struct.unpack_from("<I", data, opt + 92)[0]
-    return {
-        "coff": coff,
-        "opt": opt,
-        "nsec": nsec,
-        "sec": opt + optsz,
-        "image": image,
-        "sect_align": sect_align,
-        "file_align": file_align,
-        "size_image": size_image,
-        "size_headers": size_headers,
-        "checksum": checksum,
-        "checksum_off": opt + 64,
-        "sec_dir": opt + 96 + 4 * 8,
-        "reloc_dir": opt + 96 + 5 * 8,
-        "ndd": ndd,
-    }
-
-
-def rva_to_off(data, pe, rva):
-    for i in range(pe["nsec"]):
-        o = pe["sec"] + i * 40
-        vsize, va, rawsize, rawptr = struct.unpack_from("<IIII", data, o + 8)
-        span = max(vsize, rawsize)
-        if va <= rva < va + span:
-            return rawptr + (rva - va)
-    raise SystemExit(f"RVA {rva:#x} is not in a section")
-
-
-def align(value, boundary):
-    return (value + boundary - 1) & ~(boundary - 1)
 
 
 def assemble():
@@ -189,7 +121,7 @@ def clear_overlapped_relocs(body, pe, spans):
     reloc_rva, reloc_size = struct.unpack_from("<II", body, pe["reloc_dir"])
     if reloc_rva == 0 or reloc_size == 0:
         raise SystemExit("engine.dll has no relocation directory")
-    pos = rva_to_off(body, pe, reloc_rva)
+    pos = rva_to_off(pe, reloc_rva)
     end = pos + reloc_size
     cleared = []
     while pos + 8 <= end:
@@ -213,23 +145,13 @@ def clear_overlapped_relocs(body, pe, spans):
 
 
 def build():
-    if not PRISTINE.is_file():
-        raise SystemExit(f"missing pristine engine {PRISTINE}")
-    original = PRISTINE.read_bytes()
-    digest = hashlib.sha256(original).hexdigest()
-    if digest != PRISTINE_SHA:
-        raise SystemExit(f"pristine engine hash is {digest}")
-    pe = parse_pe(original)
-    if pe["image"] != IMAGE_BASE:
-        raise SystemExit("unexpected image base")
+    original, pe, digest = read_pristine(PRISTINE, PRISTINE_SHA, IMAGE_BASE)
     if pe["sect_align"] != 0x1000 or pe["file_align"] != 0x200:
         raise SystemExit("unexpected section or file alignment")
     if pe["nsec"] != 5:
         raise SystemExit("expected five sections")
     if pe["size_headers"] < pe["sec"] + (pe["nsec"] + 1) * 40:
         raise SystemExit("no room for one section header")
-    if pe_checksum(original, pe["checksum_off"]) != pe["checksum"]:
-        raise SystemExit("checksum algorithm does not match the original DLL")
 
     # The security directory is empty. A WIN_CERTIFICATE overlay is still
     # appended and cannot match a patched image. Drop it.
@@ -250,7 +172,7 @@ def build():
     for _name, va, raw, symbol, n in SITES:
         if symbol not in sym:
             raise SystemExit(f"missing symbol {symbol}")
-        off = rva_to_off(original, pe, va - pe["image"])
+        off = rva_to_off(pe, va - pe["image"])
         got = original[off : off + n]
         if got.hex() != raw:
             raise SystemExit(f"bytes at {va:#x} are {got.hex()}, expected {raw}")
@@ -282,7 +204,7 @@ def build():
         new = bytes([0xE9]) + struct.pack("<I", rel) + b"\x90" * (n - 5)
         if len(new) != n:
             raise SystemExit(f"patch length mismatch at {va:#x}")
-        off = rva_to_off(original, pe, va - pe["image"])
+        off = rva_to_off(pe, va - pe["image"])
         body[off : off + n] = new
         log.append(f"- `{va:#x}` {name} -> {symbol} {dest:#x} `{new.hex()}`")
 

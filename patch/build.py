@@ -21,8 +21,10 @@ import tempfile
 from pathlib import Path
 
 if __package__:
+    from .pe import align, parse_pe, pe_checksum, read_pristine, rva_to_off
     from .build_paths import INPUTS, ROOT, PATCH, write_dll
 else:
+    from pe import align, parse_pe, pe_checksum, read_pristine, rva_to_off
     from build_paths import INPUTS, ROOT, PATCH, write_dll
 
 PRISTINE = Path(os.environ.get("SBX_ORIGINAL", INPUTS / "insurgency/bin/client.dll"))
@@ -245,90 +247,6 @@ IAT = {
 
 def run(cmd):
     subprocess.run(cmd, check=True)
-
-
-def pe_checksum(data, checksum_off):
-    total = 0
-    length = len(data)
-    even = length & ~1
-    for i in range(0, even, 2):
-        if i == checksum_off or i == checksum_off + 2:
-            word = 0
-        else:
-            word = data[i] | (data[i + 1] << 8)
-        total += word
-        total = (total & 0xFFFF) + (total >> 16)
-    if length & 1:
-        total += data[-1]
-        total = (total & 0xFFFF) + (total >> 16)
-    total = (total & 0xFFFF) + (total >> 16)
-    total = (total + length) & 0xFFFFFFFF
-    return total
-
-
-def parse_pe(data):
-    if data[:2] != b"MZ":
-        raise SystemExit("not a PE file")
-    e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
-    if data[e_lfanew : e_lfanew + 4] != b"PE\0\0":
-        raise SystemExit("missing PE signature")
-    coff = e_lfanew + 4
-    machine, nsec, _, _, _, optsz, _ = struct.unpack_from("<HHIIIHH", data, coff)
-    opt = coff + 20
-    magic = struct.unpack_from("<H", data, opt)[0]
-    if magic != 0x10B or machine != 0x14C:
-        raise SystemExit("expected a 32-bit PE")
-    image = struct.unpack_from("<I", data, opt + 28)[0]
-    sect_align = struct.unpack_from("<I", data, opt + 32)[0]
-    file_align = struct.unpack_from("<I", data, opt + 36)[0]
-    size_image = struct.unpack_from("<I", data, opt + 56)[0]
-    size_headers = struct.unpack_from("<I", data, opt + 60)[0]
-    checksum = struct.unpack_from("<I", data, opt + 64)[0]
-    dllch = struct.unpack_from("<H", data, opt + 70)[0]
-    ndd = struct.unpack_from("<I", data, opt + 92)[0]
-    sections = []
-    sec = opt + optsz
-    for i in range(nsec):
-        o = sec + i * 40
-        name = data[o : o + 8].split(b"\0", 1)[0].decode("ascii", "replace")
-        vsize, va, rawsize, rawptr = struct.unpack_from("<IIII", data, o + 8)
-        chars = struct.unpack_from("<I", data, o + 36)[0]
-        sections.append(
-            {
-                "name": name,
-                "vsize": vsize,
-                "va": va,
-                "rawsize": rawsize,
-                "rawptr": rawptr,
-                "chars": chars,
-                "off": o,
-            }
-        )
-    return {
-        "e_lfanew": e_lfanew,
-        "coff": coff,
-        "opt": opt,
-        "optsz": optsz,
-        "nsec": nsec,
-        "image": image,
-        "sect_align": sect_align,
-        "file_align": file_align,
-        "size_image": size_image,
-        "size_headers": size_headers,
-        "checksum": checksum,
-        "checksum_off": opt + 64,
-        "dllch": dllch,
-        "ndd": ndd,
-        "sec": sec,
-        "sections": sections,
-    }
-
-
-def rva_to_off(pe, rva):
-    for s in pe["sections"]:
-        if s["va"] <= rva < s["va"] + s["rawsize"]:
-            return s["rawptr"] + (rva - s["va"])
-    raise SystemExit(f"RVA {rva:#x} is not in a file-backed section")
 
 
 def neutralize_overlapped_relocs(body, pe, spans):
@@ -567,25 +485,14 @@ def assemble(source_root):
     return sym, code_b, data_b
 
 
-def align(value, boundary):
-    return (value + boundary - 1) & ~(boundary - 1)
-
-
 def build(source_root=ROOT):
-    original = PRISTINE.read_bytes()
-    if hashlib.sha256(original).hexdigest() != PRISTINE_SHA:
-        raise SystemExit("unexpected pristine client, check the supported game build")
-    pe = parse_pe(original)
-    if pe["image"] != IMAGE_BASE:
-        raise SystemExit("unexpected image base")
+    original, pe, orig_hash = read_pristine(PRISTINE, PRISTINE_SHA, IMAGE_BASE)
     if pe["sect_align"] != 0x1000 or pe["file_align"] != 0x200:
         raise SystemExit("unexpected section alignment")
     if pe["nsec"] != 5:
         raise SystemExit("expected the original five sections")
     if pe["dllch"] & 0x80:
         raise SystemExit("FORCE_INTEGRITY is set; this patch would not load")
-    if pe_checksum(original, pe["checksum_off"]) != pe["checksum"]:
-        raise SystemExit("checksum algorithm does not match the original DLL")
     if pe["size_headers"] < pe["sec"] + (pe["nsec"] + 2) * 40:
         raise SystemExit("no room for two section headers")
     imports = read_imports(original, pe)
@@ -718,7 +625,6 @@ def build(source_root=ROOT):
 
     write_dll(OUT, PRISTINE, body)
 
-    orig_hash = hashlib.sha256(original).hexdigest()
     new_hash = hashlib.sha256(body).hexdigest()
     bytelog = ROOT / "BYTELOG.md"
     marker = "\n<!-- bounds -->\n"

@@ -9,8 +9,10 @@ import hashlib
 import struct
 
 if __package__:
+    from .pe import pe_checksum, read_pristine, rva_to_off
     from .build_paths import INPUTS, ROOT, write_dll
 else:
+    from pe import pe_checksum, read_pristine, rva_to_off
     from build_paths import INPUTS, ROOT, write_dll
 
 PRISTINE = INPUTS / "bin/vaudio_celt.dll"
@@ -25,69 +27,13 @@ SITE_BYTES = bytes.fromhex("0f8d97000000")
 PATCHED_BYTES = bytes.fromhex("0f8397000000")
 
 
-def pe_checksum(data, checksum_off):
-    total = 0
-    length = len(data)
-    even = length & ~1
-    for i in range(0, even, 2):
-        if i == checksum_off or i == checksum_off + 2:
-            word = 0
-        else:
-            word = data[i] | (data[i + 1] << 8)
-        total += word
-        total = (total & 0xFFFF) + (total >> 16)
-    if length & 1:
-        total += data[-1]
-        total = (total & 0xFFFF) + (total >> 16)
-    total = (total & 0xFFFF) + (total >> 16)
-    total = (total + length) & 0xFFFFFFFF
-    return total
-
-
-def parse_pe(data):
-    if data[:2] != b"MZ":
-        raise SystemExit("not a PE file")
-    e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
-    if data[e_lfanew : e_lfanew + 4] != b"PE\0\0":
-        raise SystemExit("missing PE signature")
-    coff = e_lfanew + 4
-    machine, nsec, _, _, _, optsz, _ = struct.unpack_from("<HHIIIHH", data, coff)
-    opt = coff + 20
-    magic = struct.unpack_from("<H", data, opt)[0]
-    if magic != 0x10B or machine != 0x14C:
-        raise SystemExit("not a 32-bit PE")
-    image = struct.unpack_from("<I", data, opt + 28)[0]
-    checksum = struct.unpack_from("<I", data, opt + 64)[0]
-    ndd = struct.unpack_from("<I", data, opt + 92)[0]
-    return {
-        "coff": coff,
-        "opt": opt,
-        "nsec": nsec,
-        "sec": opt + optsz,
-        "image": image,
-        "checksum": checksum,
-        "checksum_off": opt + 64,
-        "sec_dir": opt + 96 + 4 * 8,
-        "ndd": ndd,
-    }
-
-
-def rva_to_off(data, pe, rva):
-    for i in range(pe["nsec"]):
-        o = pe["sec"] + i * 40
-        _vsize, va, rawsize, rawptr = struct.unpack_from("<IIII", data, o + 8)
-        if rawsize and va <= rva < va + rawsize:
-            return rawptr + (rva - va)
-    raise SystemExit(f"RVA {rva:#x} is not in a section")
-
-
 def assert_no_reloc(data, pe, rva, length):
     if pe["ndd"] < 6:
         return
     reloc_rva, reloc_size = struct.unpack_from("<II", data, pe["opt"] + 96 + 5 * 8)
     if reloc_rva == 0 or reloc_size == 0:
         return
-    pos = rva_to_off(data, pe, reloc_rva)
+    pos = rva_to_off(pe, reloc_rva)
     end = pos + reloc_size
     if end > len(data):
         raise SystemExit("relocation directory runs past the file")
@@ -165,19 +111,9 @@ def write_notes(orig, new, old_size, new_size):
 
 
 def build():
-    if not PRISTINE.is_file():
-        raise SystemExit(f"missing pristine vaudio {PRISTINE}")
-    original = PRISTINE.read_bytes()
-    digest = hashlib.sha256(original).hexdigest()
-    if digest != PRISTINE_SHA:
-        raise SystemExit(f"pristine vaudio hash is {digest}")
-    pe = parse_pe(original)
-    if pe["image"] != IMAGE_BASE:
-        raise SystemExit("unexpected image base")
+    original, pe, digest = read_pristine(PRISTINE, PRISTINE_SHA, IMAGE_BASE)
     if pe["ndd"] < 5:
         raise SystemExit("no security directory")
-    if pe_checksum(original, pe["checksum_off"]) != pe["checksum"]:
-        raise SystemExit("checksum algorithm does not match the original DLL")
 
     cert_off, cert_size = struct.unpack_from("<II", original, pe["sec_dir"])
     if cert_off + cert_size != len(original):
@@ -195,8 +131,8 @@ def build():
 
     cmp_rva = CMP_VA - pe["image"]
     site_rva = SITE_VA - pe["image"]
-    cmp_off = rva_to_off(original, pe, cmp_rva)
-    site = rva_to_off(original, pe, site_rva)
+    cmp_off = rva_to_off(pe, cmp_rva)
+    site = rva_to_off(pe, site_rva)
     if cmp_off + 3 > cert_off or site + 6 > cert_off:
         raise SystemExit("quality check is inside the certificate overlay")
     if original[cmp_off : cmp_off + 3] != CMP_BYTES:
