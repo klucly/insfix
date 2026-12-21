@@ -4,15 +4,15 @@
 Caption command copies are bounded in this same cave.
 
 - Original sha256 `10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80`
-- Patched sha256 `ffff59fe62fc1e0eb48a6046c61d3bf3cc7f1b29c222d1fef014846b260d8238`
+- Patched sha256 `54da3e0332964f233cd1e8df754876e10c805c278f2aad47223359e3e73cb849`
 - Original size `7747528` patched size `8026624`
-- Section `.sbc` VA `0x108a3000` file `0x760e00` bytes `49951`
+- Section `.sbc` VA `0x108a3000` file `0x760e00` bytes `49998`
 - Section `.sbr` VA `0x108b0000` file `0x76d200` bytes `20876`
 - Section `.sbd` VA `0x108b6000` file `0x772400` bytes `218188`
-- SizeOfImage `0x8ec000` checksum `0x7a7d55`
+- SizeOfImage `0x8ec000` checksum `0x7b1298`
 - Authenticode directory cleared. The original signature cannot cover a patched image.
 
-- Code uses `49951` bytes, `3297` bytes free before the next page. Sections grow automatically.
+- Code uses `49998` bytes, `3250` bytes free before the next page. Sections grow automatically.
 - Read-only data includes `14538` bytes of embedded resources with alignment and `6338` bytes of other constants, GOT and padding.
 
 ### Linked client code contributions
@@ -33,9 +33,9 @@ Caption command copies are bounded in this same cave.
 | `cache.s` | 921 |
 | `home_script.s` | 1250 |
 | `spawn.s` | 460 |
-| `favorites.s` | 1576 |
+| `favorites.s` | 1591 |
 | `updater.s` | 906 |
-| `home_requests.s` | 2414 |
+| `home_requests.s` | 2428 |
 | `services.s` | 506 |
 | `profile.s` | 736 |
 | `mute.s` | 687 |
@@ -44,13 +44,13 @@ Caption command copies are bounded in this same cave.
 | `browser.o` | 465 |
 | `browser_cache.o` | 343 |
 | `browser_pool.o` | 374 |
-| `browser_home.o` | 901 |
+| `browser_home.o` | 919 |
 | `sha256.o` | 993 |
 | `upd_mem.o` | 167 |
 | `upd.o` | 9107 |
 | `upd_win.o` | 6479 |
 | `ed25519.o` | 5577 |
-| Total | 49951 |
+| Total | 49998 |
 
 ### Hook changes
 
@@ -158,54 +158,54 @@ Hooks are relative. `rel32 = target - (site + 5)`. Shorter jumps are padded with
 - `0x10240350` ping reply updates the saved row -> hook_ping 0x108a4278
   - original `558bec5156`
   - patched `e9233f6600`
-- `0x101416f0` bound caption splitter -> cc_split 0x108a9300
+- `0x101416f0` bound caption splitter -> cc_split 0x108a931d
   - original `558bec538b5d08`
-  - patched `e90b7c76009090`
-- `0x1013e258` bound len cmd -> cc_store_hi 0x108a92dd
+  - patched `e9287c76009090`
+- `0x1013e258` bound len cmd -> cc_store_hi 0x108a92fa
   - original `66890e83c602`
-  - patched `e880b0760090`
-- `0x1013e28c` bound len args -> cc_store_lo 0x108a92ed
+  - patched `e89db0760090`
+- `0x1013e28c` bound len args -> cc_store_lo 0x108a930a
   - original `66890a83c202`
-  - patched `e85cb0760090`
-- `0x1013e408` bound norepeat cmd -> cc_store_hi 0x108a92dd
+  - patched `e879b0760090`
+- `0x1013e408` bound norepeat cmd -> cc_store_hi 0x108a92fa
   - original `66890e83c602`
-  - patched `e8d0ae760090`
-- `0x1013e43c` bound norepeat args -> cc_store_lo 0x108a92ed
+  - patched `e8edae760090`
+- `0x1013e43c` bound norepeat args -> cc_store_lo 0x108a930a
   - original `66890a83c202`
-  - patched `e8acae760090`
-- `0x10141871` bound name cmd -> cc_store_hi 0x108a92dd
+  - patched `e8c9ae760090`
+- `0x10141871` bound name cmd -> cc_store_hi 0x108a92fa
   - original `66890e83c602`
-  - patched `e8677a760090`
-- `0x10226c21` menu stats read steam -> hook_menu 0x108a8778
+  - patched `e8847a760090`
+- `0x10226c21` menu stats read steam -> hook_menu 0x108a8795
   - original `80beb1010000000f84b402000080beb0010000000f85a7020000a1f06164108d55e457528b48048b01ff50088d45e4b9e865731050e8253305008bf8c686b00100000185ff0f8475020000`
-  - patched `e9521b680090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090`
-- `0x10226e9a` menu stats keep the model -> hook_model 0x108a88f1
+  - patched `e96f1b680090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090`
+- `0x10226e9a` menu stats keep the model -> hook_model 0x108a890e
   - original `8b96a8010000`
-  - patched `e9521a680090`
-- `0x1020a67d` menu version includes the patch -> hook_version 0x108a8911
+  - patched `e96f1a680090`
+- `0x1020a67d` menu version includes the patch -> hook_version 0x108a892e
   - original `8b0d58bd7510`
-  - patched `e98fe2690090`
-- `0x10232790` menu favorite link -> hook_url 0x108a7c10
+  - patched `e9ace2690090`
+- `0x10232790` menu favorite link -> hook_url 0x108a7c1f
   - original `558bec81ec0c010000`
-  - patched `e97b54670090909090`
-- `0x10201850` pvp playlist max 48 -> hook_maxplayers 0x108a895b
+  - patched `e98a54670090909090`
+- `0x10201850` pvp playlist max 48 -> hook_maxplayers 0x108a8978
   - original `8b899c02000085c975048d4131c36a31681cb45610e816fd1d00c3`
-  - patched `e906716a0090909090909090909090909090909090909090909090`
-- `0x101382e0` muted player chat -> hook_chat 0x108a8a58
+  - patched `e923716a0090909090909090909090909090909090909090909090`
+- `0x101382e0` muted player chat -> hook_chat 0x108a8a75
   - original `558becb8e0100000`
-  - patched `e973077700909090`
-- `0x10225b80` settings InsFix tab -> hook_opt 0x108a8ef6
+  - patched `e990077700909090`
+- `0x10225b80` settings InsFix tab -> hook_opt 0x108a8f13
   - original `558bec568bf1`
-  - patched `e97133680090`
-- `0x102157c0` empty settings row does not crash -> hook_cycle 0x108a8d07
+  - patched `e98e33680090`
+- `0x102157c0` empty settings row does not crash -> hook_cycle 0x108a8d24
   - original `558bec33c0394508`
-  - patched `e942356900909090`
-- `0x10211140` game settings spam choice -> hook_gs_cmd 0x108a8d21
+  - patched `e95f356900909090`
+- `0x10211140` game settings spam choice -> hook_gs_cmd 0x108a8d3e
   - original `558bec83ec10`
-  - patched `e9dc7b690090`
-- `0x10211079` game settings spam highlight -> hook_gs_sync 0x108a8ec9
+  - patched `e9f97b690090`
+- `0x10211079` game settings spam highlight -> hook_gs_sync 0x108a8ee6
   - original `e8329bffff`
-  - patched `e94b7e6900`
+  - patched `e9687e6900`
 - `0x1027bcfe` steam upload ignores sv_cheats
   - original `7415`
   - patched `eb15`

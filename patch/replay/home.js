@@ -98,6 +98,22 @@ async function test(page) {
         poll();
         poll("announcements.js");
         check(el("news-list").textContent.includes("Second"), "news recovery");
+        // A favorite can fall back to an endpoint while its server is offline.
+        window.MENU_SERVERS = [
+            ["192.0.2.4", 27015, 0, 0, 0, 0, "", "", "", 1],
+            ["192.0.2.5", 27015, 0, 8, 20, 0, "Empty", "map", "hunt", 0]
+        ];
+        poll();
+        check(el("rows").children.length === 1, "empty favorite only");
+        el("rows").firstChild.click();
+        check(el("join-name").textContent.includes("192.0.2.4"), "offline favorite");
+        window.MENU_SERVERS[0] = ["192.0.2.4", 27015, 0, 8, 27, 0, "Back", "map", "push", 1];
+        poll();
+        check(el("join-name").textContent.includes("Back"), "favorite replies across filter");
+        check(el("join-fav").getAttribute("href") === "unfav://192.0.2.4:27015", "still starred");
+        window.MENU_SERVERS[0][9] = 0;
+        poll();
+        check(el("empty") && el("join").style.display === "none", "unstar empty favorite");
         return {waiting, stable, elapsed};
     });
     assert.deepEqual(errors, []);

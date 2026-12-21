@@ -131,9 +131,12 @@ menu_cancel:
     call base
     mov ebx, eax
     mov byte ptr [ebx + mq_stop - vars], 1
-    mov al, [ebx + mq_pend - vars]
+    # Steam release calls may overwrite eax before the snapshot decision.
+    movzx eax, byte ptr [ebx + mq_pend - vars]
+    push eax
     mov byte ptr [ebx + mq_pend - vars], 0
     call menu_release
+    pop eax
     test al, al
     jz mc_idle
     call menu_restore
@@ -269,9 +272,11 @@ row_fav:
 .endm
 
 fav_seed:
+    lea_va eax, spam_state
+    push eax
     home_tables
     call home_seed
-    add esp, 16
+    add esp, 20
     ret
 
 # Favorites that the browser table does not contain still go on the page.

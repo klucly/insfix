@@ -308,3 +308,10 @@ replay_edit:
     call fav_apply
     pop ebx
     ret
+
+# Exercise Home's real callbacks with a fake Steam context and no version interface.
+.data
+replay_no_version: .long 0
+.text
+.globl menu_refresh, menu_cancel, mq_done, mq_handle
+with_base replay_begin, menu_begin

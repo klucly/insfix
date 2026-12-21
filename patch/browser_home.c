@@ -1,4 +1,5 @@
 #include "browser_row.h"
+#include "upd.h"
 
 /* Steam favorites and Home use the connection port. A query port may
  * change between the saved snapshot and the live server response. */
@@ -25,10 +26,12 @@ static void remove_at(struct row *rows, unsigned *count, unsigned index) {
     if (index != last) rows[index] = rows[last];
 }
 
-void home_seed(struct row *rows, unsigned *count, const struct favorite *favorites, unsigned n) {
+void home_seed(struct row *rows, unsigned *count, const struct favorite *favorites,
+               unsigned n, const struct spam_state *spam) {
     for (unsigned i = 0; i < n && *count < HOME_CAPACITY; ++i) {
         const struct favorite *f = &favorites[i];
-        if (home_index(rows, *count, f->ip, f->port) < 0) insert(rows, count, f);
+        if (!spam_hit(f->ip, spam) && home_index(rows, *count, f->ip, f->port) < 0)
+            insert(rows, count, f);
     }
 }
 

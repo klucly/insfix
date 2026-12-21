@@ -411,6 +411,8 @@ mcp_have:
     jmp mcp_flush
 mcp_pack:
     call menu_compact_seen
+    # Unanswered favorites get placeholders without stale ping or player data.
+    call fav_seed
 mcp_flush:
     call menu_flush
     mov dword ptr [ebx + mq_i - vars], 0
@@ -627,6 +629,8 @@ menu_refresh:
     call menu_release
     mov byte ptr [ebx + mq_stop - vars], 0
     mov byte ptr [ebx + mq_listed - vars], 0
+    # Include edits made in the stock browser before saving the rollback list.
+    call fav_sync
     call menu_snap
     xor esi, esi
 mrf_clr:

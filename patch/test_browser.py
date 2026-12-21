@@ -39,6 +39,7 @@ def compile_replay(work):
     (work / "cave32").mkdir(exist_ok=True)
     (work / "cave32/base.s").write_text(base)
     for source, target, stub in (
+        ("home_requests.s", "lea_va ecx, 0x1072cfc8", "lea_va ecx, replay_no_version"),
         ("scheduler.s", "jmp 0x10240355", "jmp replay_ping_tail"),
         ("callbacks.s", "jmp 0x101e5f20", "jmp replay_frame_tail"),
         ("visibility.s", "lea_va edx, 0x10650d20", "lea_va edx, replay_comparators"),
@@ -81,7 +82,7 @@ def compile_replay(work):
     subprocess.run(["gcc", "-m32", "-O2", "-Wall", "-Wextra", "-Werror", "-no-pie",
                     FIXTURES / "scenarios.c", FIXTURES / "cache.c", FIXTURES / "refresh.c",
                     FIXTURES / "arrival.c", FIXTURES / "services.c", FIXTURES / "mute.c",
-                    FIXTURES / "tables.c", "adapter.o",
+                    FIXTURES / "tables.c", FIXTURES / "home.c", "adapter.o",
                     *(src.with_suffix(".o").name for src in sources),
                     "upd.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
     return work / "replay"
@@ -126,6 +127,14 @@ class BrowserReplay(unittest.TestCase):
 
     def test_services(self):
         subprocess.run([self.binary, "services"], cwd=self.binary.parent, check=True, timeout=5)
+
+    def test_home(self):
+        for case in ("favorites", "partial", "cancel", "refused", "empty", "blocked",
+                     "removed", "offline", "unavailable"):
+            with self.subTest(case=case):
+                result = subprocess.run([self.binary, "home-" + case], cwd=self.binary.parent,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_tables(self):
         subprocess.run([self.binary, "tables"], cwd=self.binary.parent, check=True, timeout=5)

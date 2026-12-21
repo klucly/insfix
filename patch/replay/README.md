@@ -33,3 +33,7 @@ Run `python3 patch/test_browser.py BrowserReplay.test_mute` to exercise the prod
 [Table tests](tables.c) exercise the Play pool, rules queue and Home refresh through the assembly entry points. They pin the behavior at bad83d4, including distinct port keys, reuse at capacity, preservation of widget bindings, queue wraparound and saturation, compaction order and empty replies. Run `python3 patch/test_browser.py BrowserReplay.test_tables`.
 
 The table scenario also supplies Steam favorites methods to the real edit command. It checks add and remove, the fallback query port, retained populated rows, deferred deletion during refresh and the 128-row Home limit. It never writes to a Steam account.
+
+## Home refresh
+
+Run `python3 patch/test_browser.py BrowserReplay.test_home` for [nine independent scenarios](home.c). The fake Steam API calls the registered handlers, including callbacks from an old request and callbacks after cancellation. The tests check the table through a partial reply, a refused or empty refresh, offline Steam, unavailable favorites, changes from the stock browser and a spam-list update. The test supplies no version interface and does not write Home files. The Firefox replay checks the separate transition from placeholder to responding favorite and removal of a selected empty favorite.
