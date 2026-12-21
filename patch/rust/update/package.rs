@@ -1,10 +1,10 @@
-//! Parsing of the signed manifest and stored ZIP members. The caller verifies
-//! the signature before parsing and the complete archive digest before use.
+//! Signed release metadata for the in-game offer and download.
 use core::ffi::CStr;
 
 const ZIP_CAP: usize = 12 * 1024 * 1024;
 pub(super) struct Manifest {
     pub version: u32,
+    pub message_len: usize,
     pub size: usize,
     pub sha: [u8; 64],
     pub label: [u8; 49],
@@ -65,6 +65,7 @@ impl Manifest {
         if bytes.len() > 4096 {
             return None;
         }
+        let message_len = bytes.len();
         let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
         let mut input = bytes.strip_prefix(b"{\"version\":")?;
         let version = decimal(field(&mut input, b',')?)?;
@@ -98,6 +99,7 @@ impl Manifest {
         title.get_mut(..label.len())?.copy_from_slice(label);
         Some(Self {
             version,
+            message_len,
             size,
             sha: *sha,
             label: title,
@@ -107,66 +109,5 @@ impl Manifest {
 
     pub fn url(&self) -> Option<&CStr> {
         super::cstring(&self.url)
-    }
-}
-
-pub(super) struct Package<'a> {
-    pub dll: &'a [u8],
-    pub html: &'a [u8],
-    pub resources: [Option<&'a [u8]>; 3],
-}
-
-fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
-    let (size, rest) = bytes.split_at_checked(n)?;
-    *bytes = rest;
-    Some(size)
-}
-
-impl<'a> Package<'a> {
-    pub fn parse(mut bytes: &'a [u8]) -> Option<Self> {
-        let (mut dll, mut html, mut resources) = (None, None, [None; 3]);
-        while bytes.len() >= 4 {
-            let sig = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().ok()?);
-            match sig {
-                0x02014b50 | 0x06054b50 => break,
-                0x04034b50 => {}
-                _ => return None,
-            }
-            let h: &[u8; 26] = take(&mut bytes, 26)?.try_into().ok()?;
-            let flags = u16::from_le_bytes([h[2], h[3]]);
-            let method = u16::from_le_bytes([h[4], h[5]]);
-            let size = u32::from_le_bytes([h[14], h[15], h[16], h[17]]) as usize;
-            let unpacked = u32::from_le_bytes([h[18], h[19], h[20], h[21]]) as usize;
-            let name_len = u16::from_le_bytes([h[22], h[23]]) as usize;
-            let extra_len = u16::from_le_bytes([h[24], h[25]]) as usize;
-            if flags & !0x800 != 0
-                || method != 0
-                || size != unpacked
-                || !(1..=128).contains(&name_len)
-            {
-                return None;
-            }
-            // Exact names also exclude separators, control characters and
-            // parent components outside the five supported relative paths.
-            let name = take(&mut bytes, name_len)?;
-            take(&mut bytes, extra_len)?;
-            let data = take(&mut bytes, size)?;
-            let (slot, cap) = match name {
-                b"bin/client.dll" => (&mut dll, ZIP_CAP),
-                b"html/news_home.html" => (&mut html, 256 * 1024),
-                b"custom/insfix/resource/ui/gameui/basemodpanel.res" => (&mut resources[0], 16384),
-                b"custom/insfix/resource/ui/gameui/options.res" => (&mut resources[1], 16384),
-                b"custom/insfix/resource/ui/gameui/gamesettings.res" => (&mut resources[2], 16384),
-                _ => return None,
-            };
-            if size > cap || slot.replace(data).is_some() {
-                return None;
-            }
-        }
-        Some(Self {
-            dll: dll?,
-            html: html?,
-            resources,
-        })
     }
 }

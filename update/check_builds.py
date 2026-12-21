@@ -1,15 +1,16 @@
 """Compare isolated production builds and inspect the unsigned update in memory."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from io import BytesIO
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
-from zipfile import ZipFile
 
+import common
 import publish
+import client_check
+import selftest
 from patch.build_paths import INPUTS, PATCH
 from patch.pe import parse_pe, pe_checksum
 
@@ -41,7 +42,7 @@ def compare(first, second):
         raise SystemExit("generated headers, assets or ledgers differ")
 
 
-def check(pristine, models, root):
+def check(pristine, models, root, wine=False):
     full, repeat, client = root / "full", root / "repeat", root / "client"
     with ThreadPoolExecutor(max_workers=2) as workers:
         jobs = [workers.submit(build, path, pristine, corpus)
@@ -50,26 +51,30 @@ def check(pristine, models, root):
             job.result()
     verified = publish.checked_build(full, full=True)
     compare(verified, publish.checked_build(repeat, full=True))
-    archive = publish.build_archive(full)
-    if archive != publish.build_archive(client):
-        raise SystemExit("client-only and full builds produce different updates")
-    expected = {"bin/client.dll": verified[publish.CLIENT],
-                "html/news_home.html": verified[publish.HOME]}
-    with ZipFile(BytesIO(archive)) as package:
-        if package.comment != verified["LICENSE"]:
-            raise SystemExit("update license differs from verified build")
-        if package.namelist() != list(expected):
-            raise SystemExit("unexpected update contents or order")
-        for name, data in expected.items():
-            if package.read(name) != data:
-                raise SystemExit(f"archive differs from verified file {name}")
-    print("Full builds agree and the client-only update matches the full build.")
+    if publish.checked_build(client)[publish.CLIENT] != verified[publish.CLIENT]:
+        raise SystemExit("client-only and full builds produce different clients")
+    archive = publish.build_archive(full, pristine)
+    if archive != publish.build_archive(repeat, pristine):
+        raise SystemExit("patch archives differ")
+    signers = selftest.test_signers()
+    keys = [(s["pk"], s["cred"]) for s in signers]
+    version, label = common.read_version()
+    docs = publish.documents(["dev", "github"], version, label, archive, common.canonical_news([]))
+    sigs = {path: common.sign_assertion_software(msg, signers[i%2]["seed"], signers[i%2]["cred"])
+            for i, (path, msg) in enumerate(docs.items())}
+    outputs = {t: publish.assets(t, version, archive, docs, sigs, keys) for t in ["dev", "github"]}
+    client_check.check_release(outputs, keys, version, pristine, verified)
+    if wine:
+        import check_windows
+        check_windows.check(root, keys, outputs["github"], pristine, verified)
+    print(f"Full builds and {len(archive)}-byte updates agree. All 11 installed files match.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", required=True, type=Path)
     parser.add_argument("--pristine", type=Path, default=INPUTS)
+    parser.add_argument("--wine", action="store_true", help="also exercise the Win32 handoff headlessly")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="insfix-compare-") as tmp:
-        check(args.pristine, args.models, Path(tmp))
+        check(args.pristine, args.models, Path(tmp), args.wine)

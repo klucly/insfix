@@ -25,9 +25,10 @@ def targets_for(mode):
     raise SystemExit("usage: python3 update/pipeline.py dev|all")
 
 
-def build_client(folder):
+def build_full(folder):
+    from patch.build_paths import model_root
     subprocess.run([sys.executable, "-B", str(common.ROOT / "patch/build_all.py"),
-                    "--client-only", "--out", str(folder)], cwd=common.ROOT, check=True)
+                    "--models", str(model_root()), "--out", str(folder)], cwd=common.ROOT, check=True)
 
 
 def release_archive(build=None):
@@ -35,7 +36,7 @@ def release_archive(build=None):
         return publish.build_archive(build)
     with tempfile.TemporaryDirectory(prefix="insfix-release-") as tmp:
         folder = Path(tmp) / "build"
-        build_client(folder)
+        build_full(folder)
         return publish.build_archive(folder)
 
 
@@ -340,7 +341,8 @@ def check_dev(files):
     old = current / "manifest.json"
     if old.exists() and json.loads(old.read_bytes())["version"] > version:
         raise SystemExit("refusing dev downgrade")
-    for folder in (common.UPDATE / "dev", common.UPDATE / "generations" / "packages"):
+    for folder in (common.UPDATE / "dev", common.UPDATE / "generations" / "packages",
+                   common.UPDATE / "generations" / "patches"):
         path = folder / f"{version}.zip"
         if path.exists() and path.read_bytes() != files[path.name]:
             raise SystemExit("version already used for different bytes, increment VERSION")
@@ -348,8 +350,11 @@ def check_dev(files):
 
 def promote_dev(files):
     check_dev(files)
+    version = json.loads(files["manifest.json"])["version"]
+    if publish.check_archive(files[f"{version}.zip"]) != files["InsFix.exe"]:
+        raise SystemExit("updater differs from the signed archive")
     root = common.UPDATE / "generations"
-    packages = root / "packages"
+    packages = root / "patches"
     packages.mkdir(parents=True, exist_ok=True)
     identity = hashlib.sha256(b"".join(files[n] for n in sorted(files))).hexdigest()
     dest = root / identity

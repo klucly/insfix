@@ -25,12 +25,14 @@ InsFix is provided **as is, without warranty**. Modified files or a failed updat
 
 Use a licensed copy of Insurgency. The patch targets `insurgency.exe`. The 64-bit executable `insurgency_x64.exe` uses different DLLs. A game update can change compatibility. Check the original DLL hashes against the `original-` entries in [SHA256SUMS.txt](SHA256SUMS.txt) for the matching revision. If they differ, stop and check the game version before replacing anything.
 
-## Install a full build
+## Install InsFix
 
 1. Close the game. In Steam, open **Insurgency → Properties → Installed Files → Browse**. The folder containing `insurgency.exe` is the game root.
-2. Back up the files below **outside the game folder**. Record which paths were absent. Save any existing `insurgency/bin/client.dll.old` and your `insurgency/cfg/` settings too.
-3. Use a trusted full build for your game version. Copy the files below into the game root, keeping the directory structure. The source checkout omits the DLLs. The in-game update ZIP only updates an existing installation.
-4. Launch the 32-bit game. Check for the InsFix version on the main menu. If the settings row is missing after a new custom folder was created, restart once.
+2. Back up any mods and `insurgency/cfg/` outside the game folder. Start with the supported original DLLs. If you used a manual build or version 43 or earlier, restore the pre-InsFix files first. Move any old `client.dll.new` and `client.dll.old` files aside. Use [Steam’s file verification](https://help.steampowered.com/en/faqs/view/0C48-FCBD-DA71-93EB) if needed, then check custom files separately.
+3. Get `InsFix.exe` from the [official release](https://github.com/klucly/insfix/releases/latest) and place it beside `insurgency.exe`. Run it and confirm the download. On Linux, run the Windows helper through Wine or Proton with access to the game folder.
+4. Wait for the installer to close, then launch the **32-bit** game through Steam. Leave `InsFix.exe` and the `.insfix` folder in place for updates and recovery.
+
+Releases contain patches for four DLLs and seven menu and playlist files. InsFix rebuilds the DLLs locally using your originals. It checks the signed release and the original and resulting DLL hashes. If the game version is unsupported, stop and check compatibility. The installer saves the following files and records which ones were absent.
 
 | Paths relative to the game root | Files and purpose |
 | --- | --- |
@@ -42,24 +44,34 @@ Use a licensed copy of Insurgency. The patch targets `insurgency.exe`. The 64-bi
 
 ## Updates and server lists
 
-At startup the client checks for signed updates and announcements. It tries local network discovery first, then GitHub. Choose **Update** to download a newer client and Home page. A previously requested update can finish on the next launch. Update the other DLLs, playlists and profile layout separately when a release changes them.
+At startup InsFix checks for signed updates and announcements, trying the local network first and GitHub second. Choose **Update** to download the offer. When the button says **Exit game to update**, quit normally. The helper checks the package again and updates all 11 files after the game closes. Successful updates finish silently. The next launch shows the new version. If the update fails, the helper displays an error. **Check InsFix.exe** means the helper could not start. Check its name and location, then retry.
+
+You can skip releases. InsFix uses the saved originals for each update. Running `InsFix.exe` directly checks GitHub. If a release requires a newer helper, replace `InsFix.exe` manually using the official release.
 
 Play can show the last saved list when Steam returns no servers. The first successful request creates `insurgency/cfg/serverbrowser_cache.txt`. A refresh within 30 seconds of a full request can ping known servers instead. If the list is empty, check your filters and try again later. Home has a separate list and can show favorites that the current Play filters exclude.
 
-## Roll back or uninstall
+## Verify, repair or remove InsFix
 
-1. Close the game. Move any pending `client.dll.new`, `news_home.html.new` and InsFix `.res.new` files out of the affected folders so a pending update cannot replace your restored files.
-2. Restore the backed-up files, putting `client.dll` back last. Remove only the InsFix files that were absent before installation. Keep unrelated mods and settings intact.
-3. To return to the stock game without a backup, use [Steam’s file verification](https://help.steampowered.com/en/faqs/view/0C48-FCBD-DA71-93EB). Check for leftover custom resources and playlists separately. Restoring files cannot reverse an account or server ban.
+Close the game and run these commands from the game folder in PowerShell. They work offline.
+
+| Command | Result |
+| --- | --- |
+| `.\InsFix.exe verify` | Check all 11 files against the saved signed release. |
+| `.\InsFix.exe repair` | Rebuild that release from the saved originals. This replaces edits to managed files. Check compatibility first if Steam updated the game. |
+| `.\InsFix.exe rollback` | Restore the files from immediately before the last installation, repair or removal. Only one previous state is kept. |
+| `.\InsFix.exe uninstall` | Restore the original files and remove managed files that were absent before installation. |
+
+An interrupted installation is recovered the next time you run InsFix. Run `verify` before playing. Keep `.insfix` until you have verified the restoration and no longer need rollback. After uninstalling you can remove that folder and `InsFix.exe`. If the backup is lost, use Steam verification and restore any custom files from your own backup. Restoring files cannot reverse a ban.
 
 ## Build and test
 
-The build uses Python 3 with `cryptography`, GNU binutils, GCC multilib and Rust with the `i586-unknown-linux-gnu` target. The tested Rust version is 1.92.0. Players using a built package need none of these tools.
+The build uses Python 3 with `cryptography`, GNU binutils, GCC multilib and Rust with the `i586-unknown-linux-gnu` target. The tested Rust version is 1.92.0. Building the [standalone updater](updater/) also requires Cargo, the `i686-pc-windows-gnu` target and a 32-bit MinGW-w64 toolchain. Players using a built package need none of these tools.
 
 Supply original DLLs under `pristine/` in game layout and a directory containing the game’s models or VPKs. The client builder also needs the two public enrollment records read by [`load_fido_keys`](update/common.py). Those records are excluded from Git. A fresh clone can run the [offline browser tests](patch/replay/README.md) without them.
 
 ```sh
-rustup target add i586-unknown-linux-gnu
+rustup target add i586-unknown-linux-gnu i686-pc-windows-gnu
+(cd updater && cargo test --locked && cargo build --release --locked --target i686-pc-windows-gnu)
 python3 -B -m unittest discover -s patch
 python3 -B patch/build_all.py --models /path/to/insurgency2/insurgency --out ./insfix-build
 ```
@@ -71,7 +83,7 @@ Choose a new output directory. The build leaves the installed game alone. See th
 InsFix’s original code and documentation are available under the [BSD 3-Clause License](LICENSE). You can copy, modify, sell and redistribute them. You may choose different terms for your own additions.
 
 - **Source distributions** must retain the copyright notice, conditions and disclaimer. Keep `LICENSE` in your fork.
-- **Binary distributions** must reproduce the same text in accompanying documentation or materials. Include `LICENSE` with full packages. InsFix’s two-file update ZIP carries it in the archive comment. If you distribute extracted files, include the license again.
+- **Binary distributions** must reproduce the same text in accompanying documentation or materials. The update ZIP includes `LICENSE` as a file and in its comment. If you distribute extracted files, include the license again.
 - **Promotion** of a fork using the copyright holder’s or contributors’ names requires their prior written permission.
 
 The license covers only rights the InsFix authors can grant. It gives no permission to redistribute Insurgency or Valve binaries, assets, or other third-party material. Check [Section 2.G of the Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/#2), game-specific terms, and any permissions you have before distributing modified game files. The bundled [TweetNaCl source](patch/vendor/tweetnacl.c) carries its own public-domain notice.

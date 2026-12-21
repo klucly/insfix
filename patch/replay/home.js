@@ -83,6 +83,7 @@ async function test(page) {
         check(el("join-name").textContent === "Other", "reused handler");
         for (const [state, label, enabled] of [
             ["busy", "Updating", false], ["same", "Up to date", false],
+            ["queued", "Exit game to update", false], ["helper", "Check InsFix.exe", true],
             ["ready", "Restart to take effect", false], ["fail", "Failed", true],
             ["down", "Unreachable", false], ["idle", "Update", true]
         ]) {

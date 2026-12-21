@@ -6,7 +6,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 import hashlib
 import re
-import struct
+import os
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -15,41 +16,66 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
 import embed
+import delta
 
 sys.path.insert(0, str(common.ROOT))
+from patch.build_paths import INPUTS
 from patch.release_inputs import BUILD_ASSETS, CLIENT, GENERATED, HOME, MANUAL, RESOURCES, fingerprint
 
 
-REQUIRED = [b"bin/client.dll", b"html/news_home.html"]
-OPTIONAL = [
-    b"custom/insfix/resource/ui/gameui/basemodpanel.res",
-    b"custom/insfix/resource/ui/gameui/options.res",
-    b"custom/insfix/resource/ui/gameui/gamesettings.res",
-]
+OUTER = ("bin/engine.dll", "bin/datacache.dll", "bin/vaudio_celt.dll")
+DLLS = (CLIENT, *OUTER)
+LOOSE = (HOME, *RESOURCES, *MANUAL)
+FILES = (*DLLS, *LOOSE)
+PATCHES = tuple("patches/" + Path(name).stem + ".ifd" for name in DLLS)
+MEMBERS = (*PATCHES, *LOOSE, "LICENSE", "InsFix.exe")
+UPDATER = common.ROOT / "updater"
+if tuple((UPDATER / "paths.txt").read_text().splitlines()) != FILES:
+    raise SystemExit("updater and producer disagree on game paths")
 
 
-def _check_stored(blob):
-    off = 0
-    names = []
-    while off + 4 <= len(blob):
-        sig = struct.unpack_from("<I", blob, off)[0]
-        if sig in (0x02014B50, 0x06054B50):
-            break
-        if sig != 0x04034B50:
-            raise SystemExit(f"zip signature {sig:#x} at {off}")
-        flag, method = struct.unpack_from("<HH", blob, off + 6)
-        comp, un = struct.unpack_from("<II", blob, off + 18)
-        nl, el = struct.unpack_from("<HH", blob, off + 26)
-        if flag & ~0x800 or method != 0 or comp != un:
-            raise SystemExit("zip is not a stored archive the client will accept")
-        name = blob[off + 30 : off + 30 + nl]
-        names.append(name)
-        off += 30 + nl + el + comp
-    if names[: len(REQUIRED)] != REQUIRED:
-        raise SystemExit(f"zip names are {names!r}")
-    extra = names[len(REQUIRED) :]
-    if len(extra) != len(set(extra)) or any(name not in OPTIONAL for name in extra):
-        raise SystemExit(f"zip names are {names!r}")
+def compile_helper(header, windows=True):
+    target = "i686-pc-windows-gnu"
+    cmd = ["cargo", "build", "--locked"]
+    env = dict(os.environ, INSFIX_KEY_HEADER=str(header.resolve()))
+    if windows:
+        cmd.extend(["--release", "--target", target])
+    # Keep fixture signers out of the production Windows output directory.
+    directory = UPDATER / "target"
+    if not windows:
+        directory /= "verification"
+    env["CARGO_TARGET_DIR"] = str(directory)
+    subprocess.run(cmd, cwd=UPDATER, env=env, check=True)
+    if windows:
+        return directory / target / "release/insfix.exe"
+    return directory / "debug/insfix"
+
+
+def check_archive(blob):
+    """Recheck at staging, signing and promotion, including resumed stages."""
+    if len(blob) > 12 * 1024 * 1024:
+        raise SystemExit("update exceeds client ZIP limit")
+    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        if tuple(zf.namelist()) != MEMBERS:
+            raise SystemExit("expected only patches, game assets, license and updater")
+        for info in zf.infolist():
+            if (info.compress_type != zipfile.ZIP_STORED or info.flag_bits or
+                    not 0 < info.file_size <= len(blob) or info.compress_size != info.file_size):
+                raise SystemExit(f"invalid release member {info.filename}")
+            data = zf.read(info)
+            if info.filename in PATCHES:
+                if len(data) < delta.HEADER.size or not data.startswith(b"IFD1"):
+                    raise SystemExit("missing delta header")
+                if len(data) * 4 >= delta.HEADER.unpack_from(data)[1]:
+                    raise SystemExit("delta too large")
+            elif info.filename == "InsFix.exe":
+                if not data.startswith(b"MZ"):
+                    raise SystemExit("missing Windows updater")
+            elif data.startswith(b"MZ"):
+                raise SystemExit("unexpected executable in release assets")
+        if not zf.comment.strip() or zf.comment != zf.read("LICENSE"):
+            raise SystemExit("missing LICENSE")
+        return zf.read("InsFix.exe")
 
 
 def _require_this_build(version, label):
@@ -67,25 +93,24 @@ def _require_this_build(version, label):
         )
 
 
-def archive(dll, html, license_text):
-    if not dll or not 0 < len(html) <= 256 * 1024:
-        raise SystemExit("empty client or invalid HTML size")
+def archive(files, originals, helper):
+    license_text = files["LICENSE"]
     if not license_text.strip() or len(license_text) > 65535:
         raise SystemExit("LICENSE must fit in the ZIP comment without truncation")
+    entries = {patch: delta.encode(originals[name], files[name])
+               for patch, name in zip(PATCHES, DLLS)}
+    entries.update({name: files[name] for name in LOOSE})
+    entries.update({"LICENSE": license_text, "InsFix.exe": helper})
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        # Existing clients reject additional file names. The signed manifest
-        # covers the ZIP comment without changing what gets installed.
         zf.comment = license_text
-        for name, data in zip(REQUIRED, (dll, html)):
-            info = zipfile.ZipInfo(name.decode("ascii"), (1980, 1, 1, 0, 0, 0))
+        for name in MEMBERS:
+            info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
             info.create_system = 3
             info.external_attr = 0o100644 << 16
-            zf.writestr(info, data)
+            zf.writestr(info, entries[name])
     blob = buf.getvalue()
-    if len(blob) > 12 * 1024 * 1024:
-        raise SystemExit("update exceeds client ZIP limit")
-    _check_stored(blob)
+    check_archive(blob)
     return blob
 
 
@@ -128,12 +153,25 @@ def checked_build(folder, full=False):
     return files
 
 
-def build_archive(folder):
-    files = checked_build(folder)
-    return archive(files[CLIENT], files[HOME], files["LICENSE"])
+def build_archive(folder, pristine=INPUTS):
+    if not all((folder / name).is_file() for name in FILES):
+        raise SystemExit("release preparation requires a full build with --models")
+    files = checked_build(folder, full=True)
+    ledger = {name: digest for digest, name in
+              (line.split() for line in files["SHA256SUMS.txt"].decode().splitlines() if line.strip())}
+    originals = {name: (pristine / name).read_bytes() for name in DLLS}
+    for name, data in originals.items():
+        if hashlib.sha256(data).hexdigest() != ledger.get("original-" + name):
+            raise SystemExit(f"wrong pristine DLL for {name}")
+    with tempfile.TemporaryDirectory() as tmp:
+        header = Path(tmp) / "upd_embed.h"
+        header.write_bytes(files["generated/upd_embed.h"])
+        helper = compile_helper(header).read_bytes()
+    return archive(files, originals, helper)
 
 
 def documents(targets, version, label, blob, news):
+    check_archive(blob)
     if not 0 < version <= 0xffffffff or not label.isascii():
         raise SystemExit("version or label outside client format")
     if common.canonical_news(json.loads(news)["posts"]) != news:
@@ -166,7 +204,7 @@ def verify(message, assertion, keys):
 
 
 def assets(target, version, blob, docs, signatures, keys):
-    result = {f"{version}.zip": blob}
+    result = {f"{version}.zip": blob, "InsFix.exe": check_archive(blob)}
     for path in ("news.json", f"{target}/manifest.json"):
         verify(docs[path], signatures[path], keys)
         name = Path(path).name
@@ -175,16 +213,11 @@ def assets(target, version, blob, docs, signatures, keys):
     return result
 
 
-OUTER = ("bin/engine.dll", "bin/datacache.dll", "bin/vaudio_celt.dll")
-
-
 def inventory(folder=None):
     """Record a full isolated build or the local checkout."""
     version, label = common.read_version()
     entries = {}
-    paths = {CLIENT: "update", HOME: "update"}
-    paths.update({name: "embedded" for name in RESOURCES})
-    paths.update({name: "manual" for name in (*OUTER, *MANUAL)})
+    paths = {name: "delta" if name in DLLS else "asset" for name in FILES}
     if folder is not None:
         files = checked_build(folder, full=True)
     else:

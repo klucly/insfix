@@ -217,12 +217,42 @@ static int w_read(void *ctx, const unsigned short *path, unsigned char *dst, uns
     return 0;
 }
 
-static int w_exists(void *ctx, const unsigned short *path) {
-    struct win_ctx *w = (struct win_ctx *)ctx;
-    void *h = w->create(path, GENERIC_READ, SHARE_ALL, 0, OPEN_EXISTING, FILE_NORMAL, 0);
-    if (bad_handle(h)) return 0;
-    w->close(h);
-    return 1;
+static void u_to_a(char *dst, unsigned v);
+
+static int w_launch(void *ctx) {
+    typedef unsigned (__attribute__((stdcall)) *get_pid_fn)(void);
+    typedef int (__attribute__((stdcall)) *create_fn)(
+        const unsigned short *, unsigned short *, void *, void *, int, unsigned,
+        void *, const unsigned short *, void *, void *);
+    struct win_ctx *w = ctx;
+    void *kernel = w->load("kernel32.dll", 0, 0);
+    static const char exe[] = "InsFix.exe";
+    static const char args[] = "InsFix.exe update --request --wait ";
+    unsigned short path[520], cmd[64];
+    unsigned si[17] = {68};
+    void *pi[4];
+    unsigned n, i;
+    char pid[16];
+    if (!kernel) return -1;
+    pfn_GetModuleFileNameW module = (pfn_GetModuleFileNameW)w->proc(kernel, "GetModuleFileNameW");
+    get_pid_fn get_pid = (get_pid_fn)w->proc(kernel, "GetCurrentProcessId");
+    create_fn create = (create_fn)w->proc(kernel, "CreateProcessW");
+    if (!create || !get_pid || !module) return -1;
+    n = module(0, path, 520);
+    if (!n || n >= 520) return -1;
+    while (n && path[n-1] != '\\' && path[n-1] != '/') n--;
+    if (!n || n + sizeof exe > 520) return -1;
+    for (i = 0; i < sizeof exe; i++) path[n+i] = exe[i];
+    u_to_a(pid, get_pid());
+    for (n = 0; args[n]; n++) cmd[n] = args[n];
+    for (i = 0; pid[i]; i++) cmd[n++] = pid[i];
+    cmd[n] = 0;
+    /* Explicit application path and a fixed argument list. CREATE_NO_WINDOW
+       hides the console. Only errors need a dialog after the game exits. */
+    if (!create(path, cmd, 0, 0, 0, 0x08000000u, 0, 0, si, pi)) return -1;
+    w->close(pi[0]);
+    w->close(pi[1]);
+    return 0;
 }
 
 static int w_fetch(void *ctx, const char *url, unsigned char *dst, unsigned cap, unsigned *out) {
@@ -436,7 +466,7 @@ int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam, struct news_s
     host.write_file = w_write;
     host.move_file = w_move;
     host.delete_file = w_delete;
-    host.exists = w_exists;
+    host.launch = w_launch;
     host.read_file = ctx.read ? w_read : 0;
     host.ctx = &ctx;
     host.game = game;

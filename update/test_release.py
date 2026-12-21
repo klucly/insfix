@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import subprocess
 import unittest
 import threading
 import urllib.error
@@ -14,6 +15,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import common
+import client_check
 import pipeline
 import publish
 import selftest
@@ -28,13 +30,24 @@ class ReleaseTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.version, self.label = common.read_version()
         self.notice = (common.ROOT / "LICENSE").read_bytes()
-        self.blob = publish.archive(b"new client", b"updated HTML", self.notice)
+        self.originals = {name: bytes([i]) * 4096 for i, name in enumerate(publish.DLLS)}
+        self.payload = {name: data[:-5] + b"patch" for name, data in self.originals.items()}
+        self.payload.update({name: name.encode() for name in publish.LOOSE})
+        self.payload["LICENSE"] = self.notice
+        self.helper = b"MZfixture"
+        self.blob = publish.archive(self.payload, self.originals, self.helper)
+        pristine = self.root / "pristine"
+        for name, data in self.originals.items():
+            path = pristine / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(data)
+        self.change(client_check, "INPUTS", pristine)
         self.signers = selftest.test_signers()
         self.keys = [(s["pk"], s["cred"]) for s in self.signers]
         self.change(common, "UPDATE", self.root)
         self.change(common, "NEWS_FILE", self.root / "news.json")
         self.change(common, "load_fido_keys", lambda: self.keys)
-        self.change(pipeline, "build_client", lambda folder: None)
+        self.change(pipeline, "build_full", lambda folder: None)
         self.change(pipeline, "require_release_commit", lambda path: None)
         self.change(pipeline, "_git", lambda *args: "a" * 40)
         self.change(publish, "build_archive", lambda folder: self.blob)
@@ -85,7 +98,7 @@ class ReleaseTest(unittest.TestCase):
             publish.checked_build(folder)
 
     def test_reuse_skips_builder(self):
-        with patch.object(pipeline, "build_client", side_effect=AssertionError("unexpected rebuild")):
+        with patch.object(pipeline, "build_full", side_effect=AssertionError("unexpected rebuild")):
             pipeline.prepare("dev", build=self.root)
         self.assertEqual(pipeline.load_stage()[2], self.blob)
 
@@ -182,7 +195,7 @@ class ReleaseTest(unittest.TestCase):
             sigs = {k: self.sign(data, "fake") for k, data in docs.items()}
             return publish.assets("dev", v, blob, docs, sigs, self.keys)
         a = generation(1, self.blob)
-        b = generation(2, publish.archive(b"second", b"page", self.notice))
+        b = generation(2, publish.archive({**self.payload, publish.HOME: b"page"}, self.originals, self.helper))
         pipeline.promote_dev(a)
         with self.assertRaises(SystemExit):
             pipeline.promote_dev(generation(1, b["2.zip"]))
@@ -215,15 +228,19 @@ class ReleaseTest(unittest.TestCase):
             with urllib.request.urlopen(url, timeout=3) as response:
                 return response.read()
 
-        self.assertEqual(fetch("manifest.json"), b"legacy")
+        with self.assertRaises(urllib.error.HTTPError):
+            fetch("manifest.json")
         (root / "manifest.json").write_bytes(b'{"version":42}')
         pipeline.prepare("dev")
         pipeline.sign_stage("fake")
         self.assertEqual(self.calls, 2)
-        self.assertEqual(fetch("manifest.json"), b'{"version":42}')
+        with self.assertRaises(urllib.error.HTTPError):
+            fetch("manifest.json")
         pipeline.promote()
         self.assertEqual(fetch("manifest.json"), (pipeline.stage() / "dev/manifest.json").read_bytes())
-        self.assertEqual(fetch("42.zip"), b"old")
+        with self.assertRaises(urllib.error.HTTPError):
+            fetch("42.zip")
+        self.assertEqual(fetch("InsFix.exe"), self.helper)
         self.assertEqual(fetch(f"{self.version}.zip"), self.blob)
         with self.assertRaises(urllib.error.HTTPError) as err:
             fetch("plan.json")
@@ -232,17 +249,103 @@ class ReleaseTest(unittest.TestCase):
 
     def test_deterministic(self):
         path = self.root / "file"
-        path.write_bytes(b"new client")
+        path.write_bytes(self.payload[publish.CLIENT])
         os.utime(path, (100000, 100000))
-        self.assertEqual(self.blob, publish.archive(path.read_bytes(), b"updated HTML", self.notice))
+        self.assertEqual(self.blob, publish.archive({**self.payload, publish.CLIENT: path.read_bytes()},
+                                                    self.originals, self.helper))
 
     def test_license_travels_with_update(self):
         with zipfile.ZipFile(io.BytesIO(self.blob)) as package:
             self.assertEqual(package.comment, self.notice)
-            self.assertEqual(package.namelist(), ["bin/client.dll", "html/news_home.html"])
+            self.assertEqual(package.namelist(), list(publish.MEMBERS))
+            self.assertFalse(any(name.lower().endswith(".dll") for name in package.namelist()))
+            for name in publish.DLLS:
+                self.assertNotIn(self.payload[name], self.blob)
+                self.assertNotIn(self.originals[name], self.blob)
         for invalid in (b"", b"x" * 65536):
             with self.assertRaisesRegex(SystemExit, "LICENSE"):
-                publish.archive(b"dll", b"page", invalid)
+                publish.archive({**self.payload, "LICENSE": invalid}, self.originals, self.helper)
+
+    def test_dll_release_refused(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as package:
+            package.writestr("bin/client.dll", b"client")
+            package.writestr("html/news_home.html", b"page")
+        with self.assertRaises(SystemExit):
+            publish.documents(["dev"], self.version, self.label, buf.getvalue(), common.canonical_news([]))
+        with self.assertRaises(SystemExit):
+            publish.archive({**self.payload, publish.CLIENT: b"x" * 4096}, self.originals, self.helper)
+
+    def test_installer(self):
+        root = self.root / "disposable game"
+        client_check.stock(root, client_check.INPUTS)
+        header = self.root / "upd_embed.h"
+        publish.embed.write_key_header(header, self.keys)
+        exe = publish.compile_helper(header, windows=False)
+
+        def stage(version, blob):
+            docs = publish.documents(["dev"], version, self.label, self.blob, common.canonical_news([]))
+            manifest = json.loads(docs["dev/manifest.json"])
+            message = common.canonical_manifest(version, self.label, len(blob),
+                                                hashlib.sha256(blob).hexdigest(), manifest["url"])
+            (self.root / "manifest.json").write_bytes(message)
+            (self.root / "manifest.json.insig").write_bytes(self.sign(message, "fixture"))
+            (self.root / f"{version}.zip").write_bytes(blob)
+
+        def run(action, success=True):
+            args = [exe, action, "--game", root]
+            if action in ("install", "update"):
+                args.extend(["--bundle", self.root])
+            result = subprocess.run(args, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
+
+        dll = root / publish.CLIENT
+        stage(1, self.blob)
+        dll.write_bytes(b"unknown")
+        run("install", False)
+        self.assertFalse((root / ".insfix/stock").exists())
+        dll.write_bytes(self.originals[publish.CLIENT])
+        for name in ("manifest.json", "manifest.json.insig", "1.zip"):
+            path = self.root / name
+            original = path.read_bytes()
+            path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+            run("install", False)
+            path.write_bytes(original)
+        for name in ("../other", "/other", "bin/client.dll", "patches/engine.ifd", "compressed", None):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(self.blob)) as src, zipfile.ZipFile(buf, "w") as altered:
+                for index, member in enumerate(src.namelist()):
+                    if index == 0 and name is None:
+                        continue
+                    if name == "compressed":
+                        altered.writestr(member, src.read(member), zipfile.ZIP_DEFLATED)
+                    else:
+                        altered.writestr(member if index else name, src.read(member))
+            stage(1, buf.getvalue())
+            run("install", False)
+        self.assertFalse((root / ".insfix/stock").exists())
+        stage(1, self.blob)
+        run("install")
+        run("verify")
+        self.assertEqual(dll.read_bytes(), self.payload[publish.CLIENT])
+        dll.write_bytes(b"damaged")
+        run("verify", False)
+        run("repair")
+        run("verify")
+        changed = self.originals[publish.CLIENT][:-4] + b"next"
+        next_zip = publish.archive({**self.payload, publish.CLIENT: changed}, self.originals, self.helper)
+        stage(1, next_zip)
+        run("update", False)
+        stage(4, next_zip)
+        run("update")
+        self.assertEqual(dll.read_bytes(), changed)
+        stage(1, self.blob)
+        run("update", False)
+        run("rollback")
+        run("verify")
+        self.assertEqual(dll.read_bytes(), self.payload[publish.CLIENT])
+        run("uninstall")
+        self.assertEqual(dll.read_bytes(), self.originals[publish.CLIENT])
 
     @patch.dict(os.environ, GH_TOKEN="dummy")
     def test_github_resume(self):

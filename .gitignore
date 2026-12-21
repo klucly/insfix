@@ -34,3 +34,9 @@ update/current.new
 update/keys/fido-a/
 update/keys/fido-b/
 insfix.zip
+
+# Standalone Rust updater build outputs
+/updater/target/
+/.insfix/
+/InsFix.exe
+/insurgency/insfix-request.*

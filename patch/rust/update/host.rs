@@ -22,7 +22,7 @@ pub(super) struct Host {
     write_file: Option<Write>,
     move_file: Option<Move>,
     delete_file: Option<FileOp>,
-    exists: Option<FileOp>,
+    launch: Option<unsafe extern "C" fn(Context) -> i32>,
     discover: Option<unsafe extern "C" fn(Context, *mut u8, usize) -> i32>,
     ctx: Context,
     game: *const u16,
@@ -66,7 +66,6 @@ impl Host {
             && self.write_file.is_some()
             && self.move_file.is_some()
             && self.delete_file.is_some()
-            && self.exists.is_some()
     }
 
     pub fn can_fetch(&self) -> bool {
@@ -164,10 +163,8 @@ impl Host {
     }
 
     #[inline(never)]
-    pub fn exists(&self, rel: &[u8]) -> Option<bool> {
-        let mut path = [0; 520];
-        self.path(&mut path, rel)?;
-        Some(unsafe { (self.exists?)(self.ctx, path.as_ptr()) } != 0)
+    pub fn launch(&self) -> Option<()> {
+        success(unsafe { (self.launch?)(self.ctx) })
     }
 
     #[inline(never)]

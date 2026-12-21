@@ -1,15 +1,15 @@
 """Exercise actual release bytes with the 32-bit updater and a local fake host."""
-import io
 import json
 import subprocess
 import sys
 import tempfile
-import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import common
 import embed
+import publish
+from patch.build_paths import INPUTS
 
 sys.path.insert(0, str(common.ROOT))
 from patch import build
@@ -34,33 +34,59 @@ def compile_client(binary, keys, running_version=None):
     ], check=True)
 
 
-def check_release(outputs, keys, version):
+def stock(root, pristine):
+    (root / "insurgency/html").mkdir(parents=True)
+    (root / "insurgency.exe").touch()
+    for name in publish.DLLS:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((pristine / name).read_bytes())
+    (root / publish.HOME).write_bytes(b"original menu")
+
+
+def check_release(outputs, keys, version, pristine=None, expected=None):
+    """Check the game and the external installer against disposable stock."""
+    pristine = pristine or INPUTS
     with tempfile.TemporaryDirectory(prefix="insfix-verify-") as tmp:
         root = Path(tmp)
         binary = root / "client"
         compile_client(binary, keys, running_version=version - 1)
+        helper = publish.compile_helper(root / "upd_embed.h", windows=False)
         for target, files in outputs.items():
             base = common.DEV_BASE if target == "dev" else common.GITHUB_RELEASE_BASE
-            game = root / target / "game"
+            install = root / target / "game"
+            game = install / "insurgency"
+            stock(install, pristine)
             www = root / target / "www"
             folder = www / urlsplit(base).path.lstrip("/")
             folder.mkdir(parents=True)
             for name, data in files.items():
                 (folder / name).write_bytes(data)
-            (game / "bin").mkdir(parents=True)
-            (game / "html").mkdir()
-            dll = game / "bin/client.dll"
-            dll.write_bytes(b"old-client")
             if target == "dev":
                 (game / "insfix.dev").write_text(base)
             label = json.loads(files["manifest.json"])["label"]
             subprocess.run([binary, "boot", game, www, "idle", "0", "0", label], check=True)
-            if dll.read_bytes() != b"old-client" or not (game / "html/announcements.js").is_file():
-                raise SystemExit(f"{target} boot or signed news failed")
-            subprocess.run([binary, "check", game, www, "ready", "1", "1", label], check=True)
-            with zipfile.ZipFile(io.BytesIO(files[f"{version}.zip"])) as package:
-                if package.namelist() != ["bin/client.dll", "html/news_home.html"]:
-                    raise SystemExit("unexpected update members")
-                for name in package.namelist():
-                    if (game / name).read_bytes() != package.read(name):
-                        raise SystemExit(f"{target} failed to install {name}")
+            if not (game / "html/announcements.js").is_file():
+                raise SystemExit(f"{target} signed news failed")
+            subprocess.run([binary, "check", game, www, "queued", "1", "1", label], check=True)
+            for name in publish.DLLS:
+                if (install / name).read_bytes() != (pristine / name).read_bytes():
+                    raise SystemExit(f"game replaced {name} during handoff")
+            def run(*args):
+                subprocess.run([helper, *args, "--game", install], check=True)
+            run("update", "--request")
+            run("verify")
+            if expected:
+                for name in publish.FILES:
+                    if (install / name).read_bytes() != expected[name]:
+                        raise SystemExit(f"{target} failed to reconstruct {name}")
+            (install / publish.HOME).unlink()
+            run("repair")
+            run("verify")
+            run("uninstall")
+            for name in publish.DLLS:
+                if (install / name).read_bytes() != (pristine / name).read_bytes():
+                    raise SystemExit(f"{target} failed to restore {name}")
+            if (install / publish.HOME).read_bytes() != b"original menu" or any(
+                    (install / name).exists() for name in publish.LOOSE if name != publish.HOME):
+                raise SystemExit(f"{target} failed to restore original assets")

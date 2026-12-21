@@ -25,11 +25,13 @@ def asset_path(root, name):
     # Resolve the active generation once per request. Previous versioned
     # payloads remain available to clients that already fetched a manifest.
     if re.fullmatch(r"[0-9]+\.zip", name):
-        package = root.parent / "generations" / "packages" / name
-        return package if package.exists() else root / name
-    if name in ("manifest.json", "news.json", "manifest.json.insig", "news.json.insig"):
+        return root.parent / "generations" / "patches" / name
+    if name in ("InsFix.exe", "manifest.json", "news.json", "manifest.json.insig", "news.json.insig"):
         link = root.parent / "current"
-        return (link.resolve(strict=True) if link.is_symlink() else root) / name
+        if link.is_symlink():
+            active = link.resolve(strict=True)
+            if (active / "InsFix.exe").is_file():
+                return active / name
     return None
 
 
@@ -75,7 +77,8 @@ def main():
         raise SystemExit("usage: python3 update/serve.py")
     root = DEV_ROOT
     port = 8767
-    if not asset_path(root, "manifest.json").exists():
+    active = asset_path(root, "manifest.json")
+    if not active or not active.is_file():
         raise SystemExit(f"{root}/manifest.json is missing; promote a signed release first")
     threading.Thread(target=beacon, daemon=True).start()
     httpd = ThreadingHTTPServer(("0.0.0.0", port), make_handler(root))

@@ -173,19 +173,7 @@ extern "C" fn rust_upd_run(
     let Some(host) = host.filter(|h| h.ready()) else {
         return -1;
     };
-    if full == 0 {
-        match files::swap(host) {
-            Some(0) => {}
-            Some(rc) => {
-                let _ = status(host, b"ready", None);
-                return rc;
-            }
-            None => {
-                let _ = status(host, b"fail", None);
-                return -1;
-            }
-        }
-    } else {
+    if full != 0 {
         let _ = status(host, b"busy", None);
     }
     let Some(mut buf) = host.allocate(4096 + 2048) else {
@@ -197,7 +185,6 @@ extern "C" fn rust_upd_run(
         sig: [0; 220],
     };
     let result = load_manifest(host, buf.bytes(), &mut source);
-    drop(buf);
     let man = match result {
         Ok(man) => man,
         Err(Failure::Offline) => {
@@ -206,9 +193,6 @@ extern "C" fn rust_upd_run(
         }
         Err(Failure::Rejected) => {
             let _ = status(host, b"fail", None);
-            if full != 0 {
-                files::cleanup(host, false);
-            }
             return -1;
         }
     };
@@ -225,16 +209,14 @@ extern "C" fn rust_upd_run(
         return 0;
     }
     let _ = status(host, b"busy", offered);
-    let mut wrote_dll = false;
-    match files::download(host, &man, &mut wrote_dll) {
-        Some(rc @ (1 | 2)) => {
-            let _ = status(host, b"ready", offered);
-            rc
-        }
-        _ => {
-            let _ = status(host, b"fail", offered);
-            files::cleanup(host, wrote_dll);
-            -1
-        }
+    if files::download(host, &man, buf.bytes()).is_none() {
+        let _ = status(host, b"fail", offered);
+        return -1;
     }
+    if host.launch().is_none() {
+        let _ = status(host, b"helper", offered);
+        return -1;
+    }
+    let _ = status(host, b"queued", offered);
+    1
 }

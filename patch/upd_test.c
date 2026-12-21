@@ -344,12 +344,9 @@ static int f_delete(void *ctx, const unsigned short *path) {
     return 0;
 }
 
-static int f_exists(void *ctx, const unsigned short *path) {
-    char a[700];
-    struct stat st;
+static int f_launch(void *ctx) {
     (void)ctx;
-    wide_path(a, sizeof a, path);
-    return stat(a, &st) == 0;
+    return getenv("INSFIX_TEST_NO_HELPER") ? -1 : 0;
 }
 
 /* Same rule as the game reader: a file that does not fit is a failure. */
@@ -424,7 +421,7 @@ static int run_mode(int full, const char *game, const char *www, const char *wan
     host.write_file = f_write;
     host.move_file = f_move;
     host.delete_file = f_delete;
-    host.exists = f_exists;
+    host.launch = f_launch;
     host.discover = f_discover;
     host.ctx = &fake;
     host.game = game_w;

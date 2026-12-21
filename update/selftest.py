@@ -10,11 +10,9 @@ import tempfile
 from unittest.mock import patch
 import json
 import shutil
-import struct
 import subprocess
 import sys
-import zlib
-import zipfile
+import os
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -62,32 +60,6 @@ def compile_test(signers):
     if (common.KEYS / "fido-a").exists():
         check_production_header()
     compile_client(BIN, [(s["pk"], s["cred"]) for s in signers])
-
-
-def local(name, data, method=0, flag=0):
-    nb = name.encode("ascii")
-    crc = zlib.crc32(data) & 0xFFFFFFFF
-    hdr = struct.pack(
-        "<IHHHHHIIIHH",
-        0x04034B50, 20, flag, method, 0, 0, crc, len(data), len(data), len(nb), 0,
-    )
-    return hdr + nb + data
-
-
-def finish(parts):
-    blob = b"".join(parts)
-    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(parts), len(parts), 0, 0, 0)
-    return blob + eocd
-
-
-def good_zip(dll, html):
-    buf = (WORK / "upd-good.zip")
-    if buf.exists():
-        buf.unlink()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
-        zf.writestr("bin/client.dll", dll)
-        zf.writestr("html/news_home.html", html)
-    return buf.read_bytes()
 
 
 def release_dir(www):
@@ -229,8 +201,9 @@ def main():
 
     version, label = common.read_version()
     dll = b"new-dll-bytes"
-    html = b"<html>new</html>"
-    blob = good_zip(dll, html)
+    # The client transports opaque signed bytes. The external updater tests
+    # below the release pipeline exercise the archive format and installation.
+    blob = b"signed package bytes"
 
     game, www = prepare("same")
     write_case(www, "not-the-running-label", version, blob)
@@ -253,21 +226,20 @@ def main():
 
     game, www = prepare("install")
     write_case(www, "manifest-label-is-not-shown-yet", version + 1, blob)
-    check(game, www, "ready", 1, 1, label="manifest-label-is-not-shown-yet")
-    if (game / "bin" / "client.dll").read_bytes() != dll:
-        raise SystemExit("update did not swap the dll")
-    if (game / "bin" / "client.dll.old").read_bytes() != b"old-dll":
-        raise SystemExit("update did not keep the old dll")
-    if (game / "html" / "news_home.html").read_bytes() != html:
-        raise SystemExit("update did not write the page")
-    if (game / "bin" / "client.dll.new").exists():
-        raise SystemExit("update left client.dll.new behind")
+    check(game, www, "queued", 1, 1, label="manifest-label-is-not-shown-yet")
+    if (game / "bin/client.dll").read_bytes() != b"old-dll" or (game / "html/news_home.html").exists():
+        raise SystemExit("click changed the running game")
+    for tail in (".json", ".json.insig"):
+        if (game / ("insfix-request" + tail)).read_bytes() != (release_dir(www) / ("manifest" + tail)).read_bytes():
+            raise SystemExit("wrong signed handoff")
+    if (game / "insfix-request.zip").read_bytes() != blob:
+        raise SystemExit("incomplete download")
 
     game, www = prepare("key-b")
     write_case(www, label, version + 1, blob, which=1, counter=0xFFFFFFFF)
-    check(game, www, "ready", 1, 1)
-    if (game / "bin" / "client.dll").read_bytes() != dll:
-        raise SystemExit("key B did not install the update")
+    check(game, www, "queued", 1, 1)
+    if (game / "insfix-request.zip").read_bytes() != blob:
+        raise SystemExit("key B did not queue the update")
 
     game, www = prepare("badsig")
     write_case(www, label, version + 1, blob, flip="sig")
@@ -338,8 +310,8 @@ def main():
 
     game, www = prepare("backup-bits")
     write_case(www, label, version + 1, blob, flags=0x1D)
-    check(game, www, "ready", 1, 1)
-    if (game / "bin" / "client.dll").read_bytes() != dll:
+    check(game, www, "queued", 1, 1)
+    if (game / "insfix-request.zip").read_bytes() != blob:
         raise SystemExit("UP|UV|BE|BS was rejected")
 
     game, www = prepare("noncanon")
@@ -379,39 +351,8 @@ def main():
     # Keep the signature, change the zip the URL names.
     (release_dir(www) / f"{version + 1}.zip").write_bytes(blob + b"x")
     check(game, www, "fail", -1, 1)
-    if (game / "bin" / "client.dll.new").exists():
-        raise SystemExit("bad hash left client.dll.new")
-
-    hostile = [
-        ("dotdot", finish([
-            local("../bin/client.dll", dll),
-            local("html/news_home.html", html),
-        ])),
-        ("absolute", finish([
-            local("/bin/client.dll", dll),
-            local("html/news_home.html", html),
-        ])),
-        ("deflate", finish([
-            local("bin/client.dll", dll, method=8),
-            local("html/news_home.html", html),
-        ])),
-        ("descriptor", finish([
-            local("bin/client.dll", dll, flag=8),
-            local("html/news_home.html", html),
-        ])),
-        ("extra", finish([
-            local("bin/client.dll", dll),
-            local("html/news_home.html", html),
-            local("bin/other.dll", b"no"),
-        ])),
-        ("missing", finish([local("bin/client.dll", dll)])),
-    ]
-    for name, bad in hostile:
-        game, www = prepare(name)
-        write_case(www, label, version + 1, bad)
-        check(game, www, "fail", -1, 1)
-        if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
-            raise SystemExit(f"{name} replaced the dll")
+    if (game / "insfix-request.zip").exists():
+        raise SystemExit("bad hash left an update request")
 
     game, www = prepare("https")
     # The publisher refuses an https URL. The client must refuse one too.
@@ -425,14 +366,12 @@ def main():
     (dest / "manifest.json.insig").write_bytes(sig)
     check(game, www, "fail", -1, 0)
 
-    game, www = prepare("staged")
+    game, www = prepare("missing-helper")
     write_case(www, label, version + 1, blob)
-    (game / ".failmove").write_text("1")
-    check(game, www, "ready", 2, 1)
-    if (game / "bin" / "client.dll.new").read_bytes() != dll:
-        raise SystemExit("staged update did not leave client.dll.new")
-    if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
-        raise SystemExit("staged update renamed the live dll")
+    with patch.dict(os.environ, INSFIX_TEST_NO_HELPER="1"):
+        check(game, www, "helper", -1, 1)
+    if (game / "bin/client.dll").read_bytes() != b"old-dll":
+        raise SystemExit("failed launch changed the game")
 
     game, www = prepare("boot-idle")
     boot(game, www, "down", 0)
@@ -456,9 +395,9 @@ def main():
     game, www = prepare("click-nogate")
     (game / "insfix.dev").unlink()
     write_case(www, "offered-build", version + 1, blob)
-    check(game, www, "ready", 1, 1, label="offered-build")
-    if (game / "bin" / "client.dll").read_bytes() != dll:
-        raise SystemExit("click did not install without insfix.dev")
+    check(game, www, "queued", 1, 1, label="offered-build")
+    if (game / "insfix-request.zip").read_bytes() != blob:
+        raise SystemExit("click did not queue without insfix.dev")
 
     game, www = prepare("boot-offer")
     write_case(www, "offered-build", version + 1, blob)
@@ -474,9 +413,9 @@ def main():
 
     game, www = prepare("boot-swap")
     (game / "bin" / "client.dll.new").write_bytes(dll)
-    boot(game, www, "ready", 1)
-    if (game / "bin" / "client.dll").read_bytes() != dll:
-        raise SystemExit("boot did not finish a staged swap")
+    boot(game, www, "down", 0)
+    if (game / "bin/client.dll").read_bytes() != b"old-dll":
+        raise SystemExit("boot accepted a legacy staged swap")
 
     game, www = prepare("no-public")
     # A signed manifest at the old public path is not a source.
@@ -518,9 +457,9 @@ def main():
     (dev_dir / "manifest.json").write_bytes(dev_man)
     (dev_dir / "manifest.json.insig").write_bytes(dev_sig)
     (dev_dir / f"{version + 1}.zip").write_bytes(blob)
-    check(game, www, "ready", 1, 1, label="from-dev")
-    if (game / "bin" / "client.dll").read_bytes() != dll:
-        raise SystemExit("dev server did not install the zip")
+    check(game, www, "queued", 1, 1, label="from-dev")
+    if (game / "insfix-request.zip").read_bytes() != blob:
+        raise SystemExit("dev server did not queue the zip")
 
     def write_news(folder, text, flip=False):
         payload = common.canonical_news([{
@@ -560,20 +499,6 @@ def main():
     check(game, www, "same", 0, 0)
     if (game / "html" / "announcements.js").read_text() != 'window.ANNOUNCEMENTS_RAW="old";\n':
         raise SystemExit("bad news signature replaced the posts")
-
-    game, www = prepare("res")
-    res_zip = finish([
-        local("bin/client.dll", dll),
-        local("html/news_home.html", html),
-        local("custom/insfix/resource/ui/gameui/basemodpanel.res", b"menu-res"),
-        local("custom/insfix/resource/ui/gameui/options.res", b"options-res"),
-    ])
-    write_case(www, label, version + 1, res_zip)
-    check(game, www, "ready", 1, 1)
-    menu_res = game / "custom" / "insfix" / "resource" / "ui" / "gameui" / "basemodpanel.res"
-    opt_res = game / "custom" / "insfix" / "resource" / "ui" / "gameui" / "options.res"
-    if menu_res.read_bytes() != b"menu-res" or opt_res.read_bytes() != b"options-res":
-        raise SystemExit("settings resources were not installed")
 
     print("selftest ok")
 

@@ -14,8 +14,8 @@ struct upd_host {
     /* Replace `to` when it already exists. `from` is the existing file. */
     int (*move_file)(void *ctx, const unsigned short *from, const unsigned short *to);
     int (*delete_file)(void *ctx, const unsigned short *path);
-    /* 1 when the path exists. */
-    int (*exists)(void *ctx, const unsigned short *path);
+    /* Start InsFix.exe beside the game and wait there for this process. */
+    int (*launch)(void *ctx);
     /* Optional. Write a dev server base URL (http://host:port, no path).
        0 on success. NULL skips the search. */
     int (*discover)(void *ctx, char *url, unsigned cap);
@@ -70,14 +70,9 @@ struct news_source {
 };
 void news_run(const struct upd_host *host, const struct news_source *source);
 
-/* full = 0 finishes a staged client.dll, then compares the signed
-   manifest. A newer build stays idle so the click can install it.
-   full = 1 writes "busy" first, compares, and downloads when the
-   manifest is newer. The click runs that on another thread.
-   0  same version, idle, or boot with nothing staged
-   1  new client.dll is in place; restart the game
-   2  client.dll.new is staged; the mapped dll could not be renamed
-  -1  rejected */
+/* full = 0 compares the signed offer. A click (full = 1) also
+   downloads a newer release and starts InsFix.exe. Return 1 for a
+   queued update, 0 for no handoff, -1 on failure. */
 int upd_run(const struct upd_host *host, int full, struct news_source *pending);
 
 /* Wide module path, character count not including the terminator.

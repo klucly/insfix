@@ -626,6 +626,11 @@ header {
 		} else if (st === "same") {
 			label = "Up to date";
 			disabled = true;
+		} else if (st === "queued") {
+			label = "Exit game to update";
+			disabled = true;
+		} else if (st === "helper") {
+			label = "Check InsFix.exe";
 		} else if (st === "ready") {
 			label = "Restart to take effect";
 			disabled = true;
