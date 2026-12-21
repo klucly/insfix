@@ -1,6 +1,6 @@
 # Rust browser comparison
 
-The [runner](run.py) compiles the current [client runtime](../../patch/rust/lib.rs) with production flags. It retrieves the four former C modules from Git revision 5ffd196 and renames their symbols for a same-process comparison. This test needs that revision locally, GCC multilib, GNU binutils, Rust with the i586 Linux target, and a host that runs 32-bit binaries.
+The [runner](run.py) compiles the current [client runtime](../../patch/rust/lib.rs) with production flags. It retrieves the four former C modules from Git revision 8512e95 and renames their symbols for a same-process comparison. This test needs that revision locally, GCC multilib, GNU binutils, Rust with the i586 Linux target, and a host that runs 32-bit binaries.
 
 ```sh
 python3 -B experiments/rust-browser/run.py --check
@@ -12,7 +12,7 @@ Omit `--check` for the original two-order policy benchmark. [Table tests](tables
 
 The original temporary-build pilot was superseded when Rust became part of the production client.
 
-Reference commit ecfcf54. AMD Ryzen 5 5600H, CPU 0, GCC 16.2.1 with the project's 32-bit size flags, rustc 1.92.0 targeting i586 Linux with size optimization, PIC, panic abort and overflow checks enabled. The Linux target supplies an ELF object to the existing PE builder. The object requires only the comparator and linker GOT. No heap or Rust standard library runtime is linked.
+Reference commit c04c5ce. AMD Ryzen 5 5600H, CPU 0, GCC 16.2.1 with the project's 32-bit size flags, rustc 1.92.0 targeting i586 Linux with size optimization, PIC, panic abort and overflow checks enabled. The Linux target supplies an ELF object to the existing PE builder. The object requires only the comparator and linker GOT. No heap or Rust standard library runtime is linked.
 
 | Metric | C | Rust pilot |
 |---|---:|---:|

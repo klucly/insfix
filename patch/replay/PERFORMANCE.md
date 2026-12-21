@@ -1,6 +1,6 @@
 # Browser performance baseline
 
-The baseline uses c0e03a2 and the 32-bit client with digest starting cacaa766f312230c. Five fresh game processes used the same disposable installation and warmed Proton 9.0-4 prefix under the Steam Linux Runtime sniper. The game ran windowed at 1280×720 with four threads, no intro or sound and a 120 FPS limit. Steam was already running.
+The baseline uses c7b66d7 and the 32-bit client with digest starting cacaa766f312230c. Five fresh game processes used the same disposable installation and warmed Proton 9.0-4 prefix under the Steam Linux Runtime sniper. The game ran windowed at 1280×720 with four threads, no intro or sound and a 120 FPS limit. Steam was already running.
 
 | Run | Menu ready (s) | Intervals | Median (ms) | p95 (ms) |
 |---|---:|---:|---:|---:|
@@ -25,7 +25,7 @@ The timeout ends sampling. The summarizer skips the initial damage notification.
 
 ## Phase 2 comparison
 
-The client from bc7d0c0 (digest starting 0c9f802d80a030d8) ran in the same disposable copy and prefix with the settings above. Two concurrent isolated builds produced identical output trees, including the tested client. The client code section used 54,860 bytes.
+The client from e8d83f8 (digest starting 0c9f802d80a030d8) ran in the same disposable copy and prefix with the settings above. Two concurrent isolated builds produced identical output trees, including the tested client. The client code section used 54,860 bytes.
 
 | Run | Menu ready (s) | Intervals | Median (ms) | p95 (ms) |
 |---|---:|---:|---:|---:|
@@ -44,7 +44,7 @@ The median p95 increased by 0.012 ms (0.11%), below the 5% review threshold. Men
 
 [Home replay](home.js) runs the inline page script in headless Firefox. Each cycle delivers all four script callbacks. The stable sample has one selected server, one announcement and an idle update button. A MutationObserver counts mutations below the app, excluding the polling script elements. The waiting sample covers one cycle before a live server list arrives.
 
-| Measurement | Before (255c9fe) | After |
+| Measurement | Before (81aa32f) | After |
 |---|---:|---:|
 | Waiting mutations | 7 | 0 |
 | App mutations in 100 unchanged cycles | 300 | 0 |
@@ -54,7 +54,7 @@ The median fell from 8 to 6 ms in Firefox 159. Timings are indicative because th
 
 ## Proton check of the three-section client
 
-The new client from 7166cb9 (SHA-256 prefix `30fea813a616`) ran against the previous installed build (`ecdbab6ab99e`) in a disposable game copy. Both used the same Home page and Proton 9 prefix. WinHTTP was disabled for both builds to keep the updater offline. The comparison uses the menu settings and sampling method above.
+The new client from c93e83e (SHA-256 prefix `30fea813a616`) ran against the previous installed build (`ecdbab6ab99e`) in a disposable game copy. Both used the same Home page and Proton 9 prefix. WinHTTP was disabled for both builds to keep the updater offline. The comparison uses the menu settings and sampling method above.
 
 The first warmup started with all three InsFix menu resources removed from the copy. The new client restored `basemodpanel.res`, `options.res` and `gamesettings.res` byte for byte. A control warmup followed. Both warmups are excluded below. Each pair reversed the starting build from the preceding pair.
 
