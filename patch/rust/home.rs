@@ -1,10 +1,6 @@
 use crate::{Favorite, Favorites, Home, MAX, Row, SEEN, append};
 use core::ptr::{from_mut, from_ref, null, null_mut};
 
-unsafe extern "C" {
-    fn spam_hit(ip: u32, spam: *const u32) -> i32;
-}
-
 // Steam favorites and Home key on the connection port, unlike Play.
 fn index(rows: &[Row], count: usize, ip: u32, port: u16) -> Option<usize> {
     rows.get(..count)
@@ -58,19 +54,19 @@ fn remove(rows: &mut Home, count: &mut usize, i: usize) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_home_seed(
+extern "C" fn rust_home_seed(
     rows: &mut Home,
     count: &mut usize,
     favorites: &Favorites,
     n: usize,
-    spam: *const u32,
+    spam: Option<&crate::update::spam::State>,
 ) {
     for f in favorites.iter().take(n) {
         if *count >= rows.len() {
             break;
         }
-        // The game owns the shared spam banks. Never borrow them across publication.
-        if unsafe { spam_hit(f.ip, spam) } == 0 && index(rows, *count, f.ip, f.port).is_none() {
+        if !spam.is_some_and(|state| state.hit(f.ip)) && index(rows, *count, f.ip, f.port).is_none()
+        {
             insert(rows, count, f);
         }
     }

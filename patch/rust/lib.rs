@@ -3,12 +3,14 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod bindings;
+mod buffer;
 mod cache;
 mod filter;
 mod home;
 mod menu;
 mod pool;
 mod server;
+mod update;
 
 use core::mem::{offset_of, size_of};
 
@@ -54,6 +56,14 @@ core::arch::global_asm!(
     aligned menu_command, 2
     aligned menu_filters_fill, 3
     aligned menu_rule, 3
+    aligned upd_parent_game, 4
+    aligned upd_run, 3
+    aligned news_run, 2
+    aligned spam_boot, 3
+    aligned res_boot, 1
+    aligned spam_parse, 4
+    aligned spam_publish, 3
+    aligned spam_hit, 2
     aligned browser_matches, 3
     aligned browser_humans, 2
     aligned browser_flag_rejects, 2

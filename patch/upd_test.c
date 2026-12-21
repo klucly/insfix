@@ -20,7 +20,7 @@ void randombytes(unsigned char *p, unsigned long long n) {
     exit(1);
 }
 
-static int g_fail;
+static int g_fail, live_buffers;
 
 static void expect(int cond, const char *what) {
     if (!cond) {
@@ -179,11 +179,14 @@ static int url_path(struct fake *f, const char *url, char *dst, size_t cap) {
 
 static void *f_alloc(void *ctx, unsigned n) {
     (void)ctx;
-    return calloc(1, n ? n : 1);
+    void *p = calloc(1, n ? n : 1);
+    if (p) ++live_buffers;
+    return p;
 }
 
 static void f_release(void *ctx, void *p) {
     (void)ctx;
+    if (p) --live_buffers;
     free(p);
 }
 
@@ -399,7 +402,9 @@ static int run_mode(int full, const char *game, const char *www, const char *wan
     host.game = game_w;
     struct news_source pending = {0};
     rc = upd_run(&host, full, &pending);
+    if (live_buffers) return 1;
     news_run(&host, &pending);
+    if (live_buffers) return 1;
     if (read_status(game, state, sizeof state, want_label) != 0) {
         fprintf(stderr, "status mismatch (rc %d)\n", rc);
         return 1;
@@ -453,6 +458,11 @@ static void test_spam(void) {
     expect(spam_parse(got, 8, (const unsigned char *)mix, strlen(mix)) == 1, "keeps a real address");
     expect(spam_parse(got, 8, (const unsigned char *)zero, strlen(zero)) == 1, "skips 0.0.0.0");
     expect(got[0] == 0x01020304u, "kept the real address");
+    const char *bounded = "9.1.1.1\n4.1.1.1\n4.1.1.1\n7.1.1.1\n1.1.1.1\n";
+    got[3] = 42;
+    expect(spam_parse(got, 3, (const unsigned char *)bounded, strlen(bounded)) == 3, "list cap");
+    expect(got[0] == 0x04010101 && got[1] == 0x07010101 && got[2] == 0x09010101
+           && got[3] == 42, "sort first distinct addresses within capacity");
     expect(spam_publish(&st, (const unsigned char *)order, strlen(order)) == 2, "publish");
     st.on = 1;
     expect(spam_hit(0x01020304u, &st) == 1, "hit");
@@ -614,6 +624,7 @@ int main(int argc, char **argv) {
         test_spam();
         test_spam_boot();
         test_resources();
+        expect(!live_buffers, "worker buffers released");
         if (g_fail) return 1;
         printf("units ok\n");
         return 0;

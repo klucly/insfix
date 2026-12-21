@@ -32,7 +32,7 @@ extern arrival home_arrival, c_home_arrival;
 PAIR(void, home_edit, Row *, unsigned *, Favorite *, unsigned, unsigned, unsigned short, int);
 
 __attribute__((force_align_arg_pointer))
-int spam_hit(unsigned ip, unsigned *blocked) { return ip == *blocked; }
+int c_spam_hit(unsigned ip, unsigned *blocked) { return ip == blocked[3]; }
 
 static unsigned next(void) {
     static unsigned state = 123;
@@ -81,10 +81,10 @@ void table_check(void) {
         SAME(qa, qb); SAME(u, v); SAME(a, b);
 
         n = m = t % 129;
-        unsigned f = t % 65, blocked = 3;
+        unsigned f = t % 65, blocked[516] = {[1] = 1, [3] = 3, [515] = 1};
         assert(c_home_favorite(fav, f, ip, port) == home_favorite(fav, f, ip, port));
-        c_home_seed(a, &n, fav, f, &blocked);
-        home_seed(b, &m, fav, f, &blocked);
+        c_home_seed(a, &n, fav, f, blocked);
+        home_seed(b, &m, fav, f, blocked);
         assert(n == m); SAME(a, b);
         c_home_edit(a, &n, fav, f, ip, port, t & 1);
         home_edit(b, &m, fav, f, ip, port, t & 1);

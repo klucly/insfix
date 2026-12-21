@@ -543,6 +543,8 @@ def assemble(source_root):
             raise SystemExit(f"misaligned Rust input: {table}")
     if sym["qtail"] != sym["qhead"] + 4 or sym["tab"] - sym["queue"] != 512 * 4:
         raise SystemExit("rules queue layout changed")
+    if sym.get("NEWS_SIZE") != 440 or sym["news_active"] - sym["news_pending"] != 440:
+        raise SystemExit("news worker snapshot layout changed")
     if sym.get("spam_state_end", 0) - sym.get("spam_state", 0) != 2064:
         raise SystemExit("spam_state size drifted from struct spam_state")
     if sym.get("spam_on", 0) - sym.get("spam_state", 0) != 2060:

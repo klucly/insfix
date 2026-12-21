@@ -5,6 +5,7 @@
    fills them with ordinary files. Return 0 on success unless noted. */
 
 struct upd_host {
+    /* Fresh zero-filled storage, released by the matching callback. */
     void *(*alloc)(void *ctx, unsigned n);
     void (*release)(void *ctx, void *p);
     /* Copy the whole body. Fail if it does not fit in cap. *out is the size. */

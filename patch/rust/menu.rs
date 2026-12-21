@@ -2,25 +2,9 @@
 use crate::{Favorites, Row, home};
 use core::ffi::{CStr, c_char};
 
-struct Writer<'a> {
-    bytes: &'a mut [u8],
-    n: usize,
-}
+use crate::buffer::Writer;
 
 impl Writer<'_> {
-    fn put(&mut self, c: u8) -> Option<()> {
-        *self.bytes.get_mut(self.n)? = c;
-        self.n = self.n.wrapping_add(1);
-        Some(())
-    }
-
-    fn number(&mut self, value: u32) -> Option<()> {
-        if value >= 10 {
-            self.number(value / 10)?;
-        }
-        self.put(b'0' + (value % 10) as u8)
-    }
-
     fn quoted(&mut self, text: &[u8]) -> Option<()> {
         self.put(b'"')?;
         for &c in text {

@@ -34,7 +34,7 @@ def compile_objects(work):
     run("ld", "-m", "elf_i386", "-r", *objects, "-o", c)
     symbols = [line.split()[-1] for line in run("nm", "-g", "--defined-only", c).splitlines()
                if " T " in line]
-    run("objcopy", *(f"--redefine-sym={f}=c_{f}" for f in symbols), c)
+    run("objcopy", "--redefine-sym=spam_hit=c_spam_hit", *(f"--redefine-sym={f}=c_{f}" for f in symbols), c)
     rust = work / "runtime.o"
     build.compile_rust(rust)
     return c, rust

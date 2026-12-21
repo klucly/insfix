@@ -1,7 +1,6 @@
 """Replay synthetic Play events against the production x86 routines."""
 import difflib
 import re
-import sys
 import subprocess
 import tempfile
 import unittest
@@ -68,13 +67,7 @@ def compile_replay(work):
             raise ValueError(f"review changed arrival continuation: {addr}")
         responses = responses.replace("jmp " + addr, "jmp " + stub)
     (work / "cave32/responses.s").write_text(responses)
-    # Compile the actual spam reader with its unrelated services discarded.
-    subprocess.run([sys.executable, "-B", "-c",
-                    "import embed; from pathlib import Path; import sys; embed.write_resources(Path(sys.argv[1]))",
-                    work / "res_embed.h"], cwd=build.ROOT / "update", check=True)
-    (work / "upd.c").write_bytes((build.PATCH / "upd.c").read_bytes())
-    subprocess.run(["gcc", "-m32", "-O2", "-mstackrealign", "-ffunction-sections",
-                    "-I", build.PATCH, "-c", "upd.c"], cwd=work, check=True)
+    # Section GC keeps the same spam parser and drops unused update workers.
     build.compile_rust(work / "runtime.o")
     subprocess.run(["as", "--32", "-I", build.PATCH, "-o", "adapter.o", FIXTURES / "adapter.s"],
                    cwd=work, check=True)
@@ -82,8 +75,7 @@ def compile_replay(work):
                     FIXTURES / "scenarios.c", FIXTURES / "cache.c", FIXTURES / "refresh.c",
                     FIXTURES / "arrival.c", FIXTURES / "services.c", FIXTURES / "mute.c",
                     FIXTURES / "tables.c", FIXTURES / "home.c", FIXTURES / "runtime.c", "adapter.o",
-                    "runtime.o",
-                    "upd.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
+                    "runtime.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
     return work / "replay"
 
 

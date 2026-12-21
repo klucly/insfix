@@ -83,13 +83,7 @@ extern "C" fn rust_entry_find(rows: &mut Pool, count: usize, entry: u32) -> *mut
 }
 
 fn text(bytes: &[u8]) -> &CStr {
-    for &byte in bytes {
-        if byte == 0 {
-            // The current byte terminates this borrowed field within its capacity.
-            return unsafe { CStr::from_ptr(bytes.as_ptr().cast()) };
-        }
-    }
-    c""
+    crate::buffer::cstring(bytes).unwrap_or(c"")
 }
 
 // A completed scoped request cannot evict rows belonging to other playlists.

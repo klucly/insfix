@@ -47,7 +47,7 @@ Use `python3 update/pipeline.py inventory --build /tmp/insfix-full` for the comp
 
    Dev needs two assertions, all needs three. Identical news is signed once. A repeated sign command verifies completed signatures and resumes missing ones. The older sign_manifest.py command now signs the pending bundle. Direct publish.py writes are disabled.
 
-3. Run `python3 update/pipeline.py verify`. This checks exact bytes, credentials and signatures and compiles the C updater with the staged version minus one to simulate an older compatible client. Each destination runs separately using local fake transport. Boot must remain idle with zero package downloads, verified news must appear and a click must install both files from one ZIP. The harness never runs the packaged DLL.
+3. Run `python3 update/pipeline.py verify`. This checks exact bytes, credentials and signatures and links the production Rust updater and C verification routines with the staged version minus one to simulate an older compatible client. Each destination runs separately using local fake transport. Boot must remain idle with zero package downloads, verified news must appear and a click must install both files from one ZIP. The harness never runs the packaged DLL.
 
 4. **Only when authorized to publish**, run `python3 update/pipeline.py promote`. The command rechecks the pending release. For all, it creates or resumes a GitHub draft pinned to the prepared commit, checks all five uploaded assets by digest and size, then publishes. Dev promotion switches update/current via a single symlink replacement. After successful all promotion, review and commit the revised update/news.json before the next release.
 
@@ -78,6 +78,6 @@ python3 update/selftest.py
 python3 update/test_release.py
 ```
 
-The first suite checks the C updater's existing scenarios. The second uses disposable signers, an isolated directory, loopback HTTP and a fake GitHub endpoint. Neither publishes a release. The real GitHub flow uses the [release API](https://docs.github.com/en/rest/releases/releases) and [asset API](https://docs.github.com/en/rest/releases/assets).
+The first suite checks the 32-bit updater against a local file host, including worker buffer release. The second uses disposable signers, an isolated directory, loopback HTTP and a fake GitHub endpoint. Neither publishes a release. The real GitHub flow uses the [release API](https://docs.github.com/en/rest/releases/releases) and [asset API](https://docs.github.com/en/rest/releases/assets).
 
 For a local build comparison run `python3 -B update/check_builds.py --models /path/to/model-corpus`. Supply `--pristine DIR` if the four input DLLs are outside the default tree. This runs two full builds and one client-only build in temporary directories. It compares the four DLLs, generated files and ledgers, checks PE checksums and cleared certificate directories, and verifies that the client-only and full builds produce identical two-file update ZIPs. It does not sign, publish, install or launch anything.
