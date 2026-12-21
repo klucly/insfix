@@ -121,6 +121,34 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(pipeline.status()["local_dev"]["version"], self.version)
         self.assertEqual(common.NEWS_FILE.read_bytes(), (pipeline.stage() / "news.json").read_bytes())
 
+    def test_resume_after_dev_switch_before_news_replace(self):
+        pipeline.prepare("all", self.notes)
+        pipeline.sign_stage("fake")
+        expected = (pipeline.stage() / "news.json").read_bytes()
+        replace = Path.replace
+
+        def interrupted(path, dest):
+            if dest == common.NEWS_FILE:
+                raise OSError("news write interrupted")
+            return replace(path, dest)
+
+        with patch.object(pipeline, "upload_github") as github:
+            with patch.object(Path, "replace", interrupted):
+                with self.assertRaisesRegex(OSError, "news write interrupted"):
+                    pipeline.promote()
+            active = (self.root / "current").resolve(strict=True)
+            self.assertEqual((active / "news.json").read_bytes(), expected)
+            self.assertFalse(common.NEWS_FILE.exists())
+            self.assertEqual(common.NEWS_FILE.with_suffix(".json.new").read_bytes(), expected)
+            self.assertNotIn("error", pipeline.status()["pending"])
+            pipeline.promote()
+            self.assertEqual(github.call_count, 2)
+            self.assertEqual(github.call_args_list[0], github.call_args_list[1])
+        self.assertEqual((self.root / "current").resolve(strict=True), active)
+        self.assertEqual(common.NEWS_FILE.read_bytes(), expected)
+        self.assertFalse(common.NEWS_FILE.with_suffix(".json.new").exists())
+        self.assertEqual(self.calls, 3)
+
     def test_contract(self):
         pipeline.prepare("all", self.notes)
         self.assertFalse((self.root / "current").exists())
