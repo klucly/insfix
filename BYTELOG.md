@@ -4,12 +4,12 @@
 Caption command copies are bounded in this same cave.
 
 - Original sha256 `10358b7b98d66ed42c37ddfc7c2bdd96894faffcf9df0f634f733445e0fa0a80`
-- Patched sha256 `d76e20b266ec1daa6489062acf64ee9eb87d2ab2e9412d70d317a1b7e9d6aa1b`
+- Patched sha256 `6b8a7699b6d11489ab7d1ca37e92f29023c241135953f9340870a71091e5dfdd`
 - Original size `7747528` patched size `8035328`
 - Section `.sbc` VA `0x108a3000` file `0x760e00` bytes `58038`
 - Section `.sbr` VA `0x108b2000` file `0x76f200` bytes `21164`
 - Section `.sbd` VA `0x108b8000` file `0x774600` bytes `218180`
-- SizeOfImage `0x8ee000` checksum `0x7b2afa`
+- SizeOfImage `0x8ee000` checksum `0x7b2afd`
 - Authenticode directory cleared. The original signature cannot cover a patched image.
 
 - Code uses `58038` bytes, `3402` bytes free before the next page. Sections grow automatically.
