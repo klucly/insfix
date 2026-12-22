@@ -44,11 +44,15 @@ The package contains patches for four DLLs and seven menu and playlist files. Ea
 
 ## Updates and server lists
 
+Open **Home → Announcements** for signed project news. Posts can arrive independently of a game update. The game refreshes them at startup and during update checks. If a download or signature check fails, Home keeps the last verified posts.
+
 At startup InsFix checks for signed updates and announcements, trying the local network first and GitHub second. Choose **Update**. When the button says **Exit game to update**, quit normally. Leave Steam open and stay online until the update finishes. Large packages download after the game closes. The helper verifies the package, updates itself when needed and installs the game files. Successful updates finish silently. The next launch shows the new version. If the update fails, the helper displays an error. **Check InsFix.exe** means the helper could not start. Check its name and location, then retry.
 
 **Moving from dev builds 44–46** requires replacing `InsFix.exe` once with the new helper from the official release. Close the game, keep `.insfix` in place, and run the new helper to update. The old helper cannot read the new inventory. From build 47 onward the helper can install its signed successor.
 
 You can skip compatible releases. When a release retires an asset, InsFix restores your original or removes the copy it added. If you edited a retired file, back up your changes before repairing and retrying. Running `InsFix.exe` directly checks GitHub.
+
+From build 47, some upgrades may install an intermediate release first. Leave the game closed and stay online while InsFix completes the remaining steps. If a later step fails, the last successful build stays installed. Check for updates again to continue. Rollback restores one step.
 
 Play can show the last saved list when Steam returns no servers. The first successful request creates `insurgency/cfg/serverbrowser_cache.txt`. A refresh within 30 seconds of a full request can ping known servers instead. If the list is empty, check your filters and try again later. Home has a separate list and can show favorites that the current Play filters exclude.
 
@@ -59,9 +63,11 @@ Close the game and run these commands from the game folder in PowerShell. They w
 | Command | Result |
 | --- | --- |
 | `.\InsFix.exe verify` | Check the files listed by the saved signed release. |
-| `.\InsFix.exe repair` | Rebuild that release from the saved originals. This replaces edits to managed files. Check compatibility first if Steam updated the game. |
+| `.\InsFix.exe repair` | Rebuild the installed release from the saved originals. This replaces edits to managed menu files and other assets. |
 | `.\InsFix.exe rollback` | Restore the files from immediately before the last installation, repair or removal. Only one previous state is kept. The upgraded helper stays in place. |
 | `.\InsFix.exe uninstall` | Restore the original files and remove managed files that were absent before installation. |
+
+If a managed DLL matches neither the saved original nor the installed patch, `verify` identifies it and both `repair` and `uninstall` stop before changing game files. Back up the DLL and check whether Steam or another mod changed it. If Steam updated the game, confirm compatibility before proceeding. Both commands can restore a missing DLL.
 
 An interrupted installation is recovered the next time you run InsFix. Run `verify` before playing. Keep `.insfix` until you have verified the restoration and no longer need rollback. After uninstalling you can remove that folder and `InsFix.exe`. If the backup is lost, use Steam verification and restore any custom files from your own backup. Restoring files cannot reverse a ban.
 

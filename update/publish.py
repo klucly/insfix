@@ -200,9 +200,9 @@ def documents(targets, version, label, blob, news):
     if common.canonical_news(json.loads(news)["posts"]) != news:
         raise SystemExit("noncanonical news")
     result = {"news.json": news}
-    bases = {"dev": common.DEV_BASE, "github": common.GITHUB_RELEASE_BASE}
+    urls = {"dev": f"{common.DEV_BASE}/{version}.zip", "github": common.github_zip_url(version)}
     for target in targets:
-        url = f"{bases[target]}/{version}.zip"
+        url = urls[target]
         if len(url) >= 180:
             raise SystemExit("update URL too long")
         result[f"{target}/manifest.json"] = common.canonical_manifest(
@@ -226,12 +226,23 @@ def verify(message, assertion, keys):
         raise SystemExit("signature does not match staged document") from None
 
 
+def signature_header(name, data):
+    return common.news_header(data) if name == "news.json" else b""
+
+
+def verify_document(name, data, signed, keys):
+    header = signature_header(name, data)
+    if not signed.startswith(header):
+        raise SystemExit("signed news size or digest differs")
+    verify(header or data, signed[len(header):], keys)
+
+
 def assets(target, version, blob, docs, signatures, keys):
     result = {f"{version}.zip": blob, "InsFix.exe": check_archive(blob)}
     with zipfile.ZipFile(io.BytesIO(blob)) as package:
         result[notices.NAME] = package.read(notices.NAME)
     for path in ("news.json", f"{target}/manifest.json"):
-        verify(docs[path], signatures[path], keys)
+        verify_document(path, docs[path], signatures[path], keys)
         name = Path(path).name
         result[name] = docs[path]
         result[name + ".insig"] = signatures[path]

@@ -143,7 +143,7 @@ impl Game {
         let path = self.state.join("installed");
         if path.try_exists()? {
             Ok(Some(
-                Envelope::open(&path).context("invalid saved release")?,
+                Envelope::installed(&path).context("invalid saved release")?,
             ))
         } else {
             Ok(None)
@@ -357,13 +357,9 @@ impl Game {
                 active.insert(name.clone());
             }
         }
-        if action == "uninstall" {
+        let uninstall = action == "uninstall";
+        if uninstall {
             ensure!(installed.is_some(), "no installation to remove");
-            stock.retain(|key, _| active.contains(key));
-            // Proton can refuse to remove an open receipt even with FILE_SHARE_DELETE.
-            drop(prior);
-            self.commit(&stock, None, None)?;
-            return Ok("Original files restored.".into());
         }
         let envelope = offer.or(prior.as_ref()).context("no release installed")?;
         let incoming = offer
@@ -395,12 +391,14 @@ impl Game {
             stock.insert(name.clone(), current[name].clone());
             added = true;
         }
-        let mut changed = false;
+        let mut first_difference = None;
         let mut target = Snapshot::new();
         for (i, name) in names.iter().filter(|n| n.as_str() != RECEIPT).enumerate() {
             let orig = &stock[name];
             let now = &current[name];
-            let desired = if let Some(data) = release.files.get(name) {
+            // Plan uninstall through the same preflight as an upgrade. Every
+            // managed DLL must be accounted for before any file is replaced.
+            let desired = if let Some(data) = release.files.get(name).filter(|_| !uninstall) {
                 if name.ends_with(".dll") {
                     let out = rebuild(orig, data).with_context(|| {
                         format!("{name} needs the supported original from Steam")
@@ -414,37 +412,48 @@ impl Game {
             } else {
                 orig.clone()
             };
-            let same = digest(now)? == digest(&desired)?;
-            changed |= !same;
-            if verify {
-                ensure!(same, "{name} differs. Run repair to restore this release");
+            let current_hash = digest(now)?;
+            let same = current_hash == digest(&desired)?;
+            if !same {
+                first_difference.get_or_insert(name);
             }
-            // Avoid overwriting an unknown DLL or deleting a retired file
-            // that has been edited since the last signed release.
+            // Recovery can recreate a missing DLL, but an existing unknown
+            // DLL could belong to a new Steam build or another mod.
+            let allow_missing = now.is_none() && (verify || uninstall || action == "repair");
             if !same
-                && action != "repair"
-                && digest(now)? != digest(orig)?
+                && !allow_missing
                 && (name.ends_with(".dll") || !release.files.contains_key(name))
+                && current_hash != digest(orig)?
             {
                 ensure!(
                     matches_old(name, now, orig, installed.as_ref())?,
-                    "{name} changed outside InsFix. Check the game version and your edits"
+                    "{name} changed outside InsFix. Back it up and check game compatibility before continuing"
                 );
             }
             target.insert(name.clone(), desired);
         }
         let label = envelope.manifest.label.clone();
         if verify {
+            // Only recommend repair after ruling out unrelated DLLs.
+            if let Some(name) = first_difference {
+                anyhow::bail!("{name} differs. Run repair to restore this release");
+            }
             return Ok(format!("Verified InsFix {label}."));
         }
         // The union is sufficient for a rollback. Older retired assets
         // can be dropped when the transaction commits.
         stock.retain(|path, _| names.contains(path));
-        target.insert(RECEIPT.to_owned(), Some(envelope.path.clone()));
-        // Release the old receipt before replacing it, just as on uninstall.
+        target.insert(
+            RECEIPT.to_owned(),
+            (!uninstall).then(|| envelope.path.clone()),
+        );
+        // Proton can refuse to replace or remove an open receipt.
         drop(prior);
-        if action != "repair" || changed {
+        if action != "repair" || first_difference.is_some() {
             self.commit(&target, helper, added.then_some(&stock))?;
+        }
+        if uninstall {
+            return Ok("Original files restored.".into());
         }
         Ok(format!(
             "InsFix {label} installed. Start the game through Steam."

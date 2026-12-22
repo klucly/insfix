@@ -139,6 +139,7 @@ header {
 .news-post {
 	margin: 0 28px;
 	padding: 18px 0;
+	word-wrap: break-word;
 	border-bottom: 1px solid rgba(242, 235, 216, 0.2);
 }
 .news-post h1 {
@@ -367,6 +368,8 @@ header {
 	var selected = "";
 	var lastSig = null;
 	var lastNews = null;
+	var newsRevision = null;
+	var newsBusy = false;
 	var lastBar = "";
 	var filter = "both";
 	var pendingFilter = "";
@@ -731,16 +734,37 @@ header {
 		}
 	}
 
-	function pullNews() {
+	function loadNews(revision) {
+		if (revision === newsRevision) {
+			newsBusy = false;
+			return;
+		}
 		var s = document.createElement("script");
 		s.src = "announcements.js?t=" + Date.now();
 		s.onload = function () {
 			if (s.parentNode) s.parentNode.removeChild(s);
+			newsRevision = revision;
+			newsBusy = false;
 			paintNews();
 		};
 		s.onerror = function () {
 			if (s.parentNode) s.parentNode.removeChild(s);
+			newsBusy = false;
+			if (!revision) newsRevision = "";
 			paintNews();
+		};
+		document.body.appendChild(s);
+	}
+
+	function pullNews() {
+		if (newsBusy) return;
+		newsBusy = true;
+		var s = document.createElement("script");
+		s.src = "announcements_rev.js?t=" + Date.now();
+		s.onload = s.onerror = function () {
+			if (s.parentNode) s.parentNode.removeChild(s);
+			// The first read also picks up caches written by older clients.
+			loadNews(window.ANNOUNCEMENTS_REV || "");
 		};
 		document.body.appendChild(s);
 	}

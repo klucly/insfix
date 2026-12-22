@@ -1,0 +1,11 @@
+Welcome to the first public release of InsFix for Insurgency (2014)!
+
+What's new
+
+- Fixed the server browser.
+- Known spam servers are hidden by default. To show them, turn off "Hide spam servers" under Settings > Game, then refresh the server list.
+- You can join active servers and manage Steam favorites directly from Home.
+- Your profile shows lifetime kills and captured objectives from Steam.
+- Scoreboard mute now also covers text chat, command subtitles and radio calls.
+- Fixed an issue that could cause false "Bad CRC" errors when joining a server.
+- Addressed vulnerabilities in caption handling, entity processing, model loading and voice chat.

@@ -27,12 +27,17 @@ def asset_path(root, name):
     # payloads remain available to clients that already fetched a manifest.
     if re.fullmatch(r"[0-9]+\.zip", name):
         return root.parent / "generations" / "patches" / name
-    if name in ("InsFix.exe", "THIRD_PARTY_NOTICES.txt", "manifest.json", "news.json",
-                "manifest.json.insig", "news.json.insig"):
+    channel = re.fullmatch(r"g[0-9]{1,10}-manifest\.json(?:\.insig)?", name)
+    if channel or name in ("InsFix.exe", "THIRD_PARTY_NOTICES.txt", "manifest.json", "news.json",
+                           "manifest.json.insig", "news.json.insig"):
         link = root.parent / "current"
         if link.is_symlink():
             active = link.resolve(strict=True)
             if (active / "InsFix.exe").is_file():
+                if name.startswith("g0-") and not (active / name).exists() and not (active / "g0-manifest.json").exists():
+                    # Compatibility with dev generations created before channels.
+                    if json.loads((active / "manifest.json").read_bytes())["version"] < 47:
+                        return active / name[3:]
                 return active / name
     return None
 

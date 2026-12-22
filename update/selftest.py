@@ -15,6 +15,7 @@ import subprocess
 import sys
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
@@ -23,13 +24,15 @@ PATCH = common.ROOT / "patch"
 WORK = None
 BIN = None
 SIGNERS = []
+OFFER = common.channel_manifest(0)
+ASSERTION = OFFER + ".insig"
 
 
-def test_signers():
+def test_signers(names=(b"A", b"B")):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     hw = {pk for pk, _cred in common.public_keys()}
     out = []
-    for name in (b"A", b"B"):
+    for name in names:
         seed = hashlib.sha256(b"insfix-upd-test-seed-" + name).digest()
         pk = Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes_raw()
         cred = hashlib.sha256(b"insfix-upd-test-cred-" + name).digest()
@@ -48,7 +51,7 @@ def sign_man(message, which=0, **kw):
 def check_production_header():
     import embed
     expected = (WORK / "insfix-upd-expected.h")
-    embed.write_key_header(expected, common.public_keys())
+    embed.write_key_header(expected, common.public_keys(), history=common.key_history())
     actual = (PATCH / "upd_embed.h").read_text()
     want = expected.read_text()
     expected.unlink()
@@ -65,16 +68,20 @@ def compile_test(signers):
 
 
 def release_dir(www):
-    dest = www / "klucly" / "insfix" / "releases" / "latest" / "download"
+    dest = www / urlsplit(common.GITHUB_RELEASE_BASE).path.lstrip("/")
     dest.mkdir(parents=True, exist_ok=True)
     return dest
+
+
+def github_zip_path(www, version):
+    return www / urlsplit(common.github_zip_url(version)).path.lstrip("/")
 
 
 def write_case(www, manifest_label, version, zip_bytes, which=0, flip=None,
                flags=0x05, counter=1, rp_hash=None, cred_override=None, extra=b""):
     signer = SIGNERS[which]
     cred = signer["cred"] if cred_override is None else cred_override
-    url = f"{common.GITHUB_RELEASE_BASE}/{version}.zip"
+    url = common.github_zip_url(version)
     manifest = common.canonical_manifest(version, manifest_label, len(zip_bytes), hashlib.sha256(zip_bytes).hexdigest(), url)
     sig = common.sign_assertion_software(
         manifest, signer["seed"], cred, counter=counter, flags=flags, rp_hash=rp_hash,
@@ -92,9 +99,11 @@ def write_case(www, manifest_label, version, zip_bytes, which=0, flip=None,
     if extra:
         sig += extra
     dest = release_dir(www)
-    (dest / "manifest.json").write_bytes(manifest)
-    (dest / "manifest.json.insig").write_bytes(sig)
-    (dest / f"{version}.zip").write_bytes(zip_bytes)
+    (dest / OFFER).write_bytes(manifest)
+    (dest / ASSERTION).write_bytes(sig)
+    archive = github_zip_path(www, version)
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    archive.write_bytes(zip_bytes)
 
 
 def prepare(name):
@@ -158,7 +167,7 @@ def check_publish_plan():
         pass
     else:
         raise SystemExit("pipeline accepted an unknown mode")
-    url = common.GITHUB_RELEASE_BASE + "/1.zip"
+    url = common.github_zip_url(1)
     common.canonical_manifest(1, "t", 1, "ab" * 32, url)
     try:
         common.canonical_manifest(1, "t", 1, "ab" * 32, "https://127.0.0.1/x.zip")
@@ -216,14 +225,8 @@ def main():
         raise SystemExit("equal version replaced the dll")
 
     game, www = prepare("lower")
-    write_case(www, label, 0 if version > 0 else version, blob)
     # version 0 is a legal manifest integer but not newer.
-    dest = release_dir(www)
-    man = common.canonical_manifest(0, label, len(blob), hashlib.sha256(blob).hexdigest(), f"{common.GITHUB_RELEASE_BASE}/0.zip")
-    sig = sign_man(man, counter=0)
-    (dest / "manifest.json").write_bytes(man)
-    (dest / "manifest.json.insig").write_bytes(sig)
-    (dest / "0.zip").write_bytes(blob)
+    write_case(www, label, 0, blob, counter=0)
     check(game, www, "same", 0, 0)
 
     game, www = prepare("install")
@@ -232,7 +235,7 @@ def main():
     if (game / "bin/client.dll").read_bytes() != b"old-dll" or (game / "html/news_home.html").exists():
         raise SystemExit("click changed the running game")
     for tail in (".json", ".json.insig"):
-        if (game / ("insfix-request" + tail)).read_bytes() != (release_dir(www) / ("manifest" + tail)).read_bytes():
+        if (game / ("insfix-request" + tail)).read_bytes() != (release_dir(www) / (Path(OFFER).stem + tail)).read_bytes():
             raise SystemExit("wrong signed handoff")
     if (game / "insfix-request.zip").read_bytes() != blob:
         raise SystemExit("incomplete download")
@@ -266,10 +269,10 @@ def main():
     # Old format, signed with an in-memory fixture. No legacy key files.
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     key = Ed25519PrivateKey.from_private_bytes(SIGNERS[0]["seed"])
-    sig = key.sign((dest / "manifest.json").read_bytes())
+    sig = key.sign((dest / OFFER).read_bytes())
     legacy = (b"untrusted comment: legacy fixture\n" + base64.b64encode(b"Ed" + bytes(8) + sig)
               + b"\ntrusted comment: version:old\n" + base64.b64encode(key.sign(sig + b"version:old")) + b"\n")
-    (dest / "manifest.json.insig").write_bytes(legacy)
+    (dest / ASSERTION).write_bytes(legacy)
     check(game, www, "fail", -1, 0)
     if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
         raise SystemExit("a minisign file installed an update")
@@ -330,7 +333,7 @@ def main():
     game, www = prepare("noncanon")
     write_case(www, label, version + 1, blob)
     dest = release_dir(www)
-    sig = bytearray((dest / "manifest.json.insig").read_bytes())
+    sig = bytearray((dest / ASSERTION).read_bytes())
     order = bytes([
         0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,
         0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
@@ -344,7 +347,7 @@ def main():
         carry >>= 8
     if carry:
         raise SystemExit("S+L did not fit in the signature scalar")
-    (dest / "manifest.json.insig").write_bytes(sig)
+    (dest / ASSERTION).write_bytes(sig)
     check(game, www, "fail", -1, 0)
     if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
         raise SystemExit("a non-canonical signature installed an update")
@@ -352,9 +355,9 @@ def main():
     game, www = prepare("bad-magic")
     write_case(www, label, version + 1, blob)
     dest = release_dir(www)
-    sig = bytearray((dest / "manifest.json.insig").read_bytes())
+    sig = bytearray((dest / ASSERTION).read_bytes())
     sig[0:4] = b"IFA0"
-    (dest / "manifest.json.insig").write_bytes(sig)
+    (dest / ASSERTION).write_bytes(sig)
     check(game, www, "fail", -1, 0)
     if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
         raise SystemExit("a file with the wrong magic installed an update")
@@ -362,7 +365,7 @@ def main():
     game, www = prepare("badhash")
     write_case(www, label, version + 1, blob)
     # Keep the signature, change the zip the URL names.
-    (release_dir(www) / f"{version + 1}.zip").write_bytes(blob + b"x")
+    github_zip_path(www, version + 1).write_bytes(blob + b"x")
     check(game, www, "fail", -1, 1)
     if (game / "insfix-request.zip").exists():
         raise SystemExit("bad hash left an update request")
@@ -375,8 +378,8 @@ def main():
     ).encode("ascii")
     sig = sign_man(man)
     dest = release_dir(www)
-    (dest / "manifest.json").write_bytes(man)
-    (dest / "manifest.json.insig").write_bytes(sig)
+    (dest / OFFER).write_bytes(man)
+    (dest / ASSERTION).write_bytes(sig)
     check(game, www, "fail", -1, 0)
 
     game, www = prepare("missing-helper")
@@ -437,8 +440,8 @@ def main():
         f"http://127.0.0.1:9/{version + 1}.zip",
     )
     orphan_sig = sign_man(orphan)
-    (www / "manifest.json").write_bytes(orphan)
-    (www / "manifest.json.insig").write_bytes(orphan_sig)
+    (www / OFFER).write_bytes(orphan)
+    (www / ASSERTION).write_bytes(orphan_sig)
     (www / f"{version + 1}.zip").write_bytes(blob)
     check(game, www, "down", 0, 0)
     if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
@@ -447,13 +450,13 @@ def main():
     game, www = prepare("github-bad")
     write_case(www, "from-github", version + 1, blob)
     gdir = release_dir(www)
-    good_man = (gdir / "manifest.json").read_bytes()
-    good_sig = (gdir / "manifest.json.insig").read_bytes()
+    good_man = (gdir / OFFER).read_bytes()
+    good_sig = (gdir / ASSERTION).read_bytes()
     bad = bytearray(good_sig)
     bad[-4] ^= 1
-    (gdir / "manifest.json.insig").write_bytes(bad)
-    (www / "manifest.json").write_bytes(good_man)
-    (www / "manifest.json.insig").write_bytes(good_sig)
+    (gdir / ASSERTION).write_bytes(bad)
+    (www / OFFER).write_bytes(good_man)
+    (www / ASSERTION).write_bytes(good_sig)
     check(game, www, "fail", -1, 0)
     if (game / "bin" / "client.dll").read_bytes() != b"old-dll":
         raise SystemExit("a bad GitHub signature fell through to another server")
@@ -467,12 +470,17 @@ def main():
         version + 1, "from-dev", len(blob), hashlib.sha256(blob).hexdigest(), dev_url
     )
     dev_sig = sign_man(dev_man)
-    (dev_dir / "manifest.json").write_bytes(dev_man)
-    (dev_dir / "manifest.json.insig").write_bytes(dev_sig)
+    (dev_dir / OFFER).write_bytes(dev_man)
+    (dev_dir / ASSERTION).write_bytes(dev_sig)
     (dev_dir / f"{version + 1}.zip").write_bytes(blob)
     check(game, www, "queued", 1, 1, label="from-dev")
     if (game / "insfix-request.zip").read_bytes() != blob:
         raise SystemExit("dev server did not queue the zip")
+
+    def news_dir(www):
+        folder = www / urlsplit(common.GITHUB_NEWS_BASE).path.lstrip("/")
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
 
     def write_news(folder, text, flip=False):
         payload = common.canonical_news([{
@@ -480,7 +488,8 @@ def main():
             "label": "notes",
             "text": text,
         }])
-        sig = sign_man(payload)
+        header = common.news_header(payload)
+        sig = header + sign_man(header or payload)
         if flip:
             sig = bytearray(sig)
             sig[-1] ^= 1
@@ -490,17 +499,53 @@ def main():
 
     game, www = prepare("news")
     write_case(www, label, version, blob)
-    write_news(release_dir(www), "Hello from the server.")
+    write_news(news_dir(www), "Hello from the server.")
     check(game, www, "same", 0, 0)
     page = (game / "html" / "announcements.js").read_text()
     if "Hello from the server." not in page or "ANNOUNCEMENTS_RAW" not in page:
         raise SystemExit("news was not written for the page")
 
+    game, www = prepare("independent-news")
+    dest = news_dir(www)
+    # No manifest or game release exists. Exercise multi-byte text and
+    # escaping across the legacy boundary, including the final character.
+    message = 'Ж😀\n"\\' * 8000 + "end"
+    write_news(dest, message)
+    boot(game, www, "down", 0)
+    cache = game / "html/announcements.js"
+    marker = game / "html/announcements_rev.js"
+    original = cache.read_text(), marker.read_text()
+    raw = json.loads(original[0].split("=", 1)[1].rstrip(";\n"))
+    if json.loads(raw)["posts"][0]["text"] != message:
+        raise SystemExit("large announcement was truncated")
+    data = dest / "news.json"
+    sig = dest / "news.json.insig"
+    good = data.read_bytes()
+    signed = sig.read_bytes()
+    for bad, assertion in ((good[:-1], signed), (good + b"x", signed),
+                           (good.replace(b"end", b"bad"), signed),
+                           (good, signed[:4] + b"\xff"*4 + signed[8:]),
+                           (good, signed[:-1]), (good, sign_man(good))):
+        data.write_bytes(bad)
+        sig.write_bytes(assertion)
+        boot(game, www, "down", 0)
+        if original != (cache.read_text(), marker.read_text()):
+            raise SystemExit("bad large news changed the cache")
+    write_news(dest, "changed")
+    (game / ".failmove").touch()
+    boot(game, www, "down", 0)
+    if original != (cache.read_text(), marker.read_text()) or (game / "html/announcements.tmp").exists():
+        raise SystemExit("failed news replacement damaged the cache")
+    (game / ".failmove").unlink()
+    boot(game, www, "down", 0)
+    if "changed" not in cache.read_text() or marker.read_text() == original[1]:
+        raise SystemExit("the news cache did not recover")
+
     game, www = prepare("news-manifest")
     write_case(www, label, version, blob)
     dest = release_dir(www)
-    (dest / "news.json").write_bytes((dest / "manifest.json").read_bytes())
-    (dest / "news.json.insig").write_bytes((dest / "manifest.json.insig").read_bytes())
+    (news_dir(www) / "news.json").write_bytes((dest / OFFER).read_bytes())
+    (news_dir(www) / "news.json.insig").write_bytes((dest / ASSERTION).read_bytes())
     check(game, www, "same", 0, 0)
     if (game / "html" / "announcements.js").exists():
         raise SystemExit("a signed manifest was written as news")
@@ -508,7 +553,7 @@ def main():
     game, www = prepare("news-bad")
     write_case(www, label, version, blob)
     (game / "html" / "announcements.js").write_text('window.ANNOUNCEMENTS_RAW="old";\n')
-    write_news(release_dir(www), "should not replace", flip=True)
+    write_news(news_dir(www), "should not replace", flip=True)
     check(game, www, "same", 0, 0)
     if (game / "html" / "announcements.js").read_text() != 'window.ANNOUNCEMENTS_RAW="old";\n':
         raise SystemExit("bad news signature replaced the posts")

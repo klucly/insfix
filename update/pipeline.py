@@ -13,9 +13,11 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import announcements
 import common
 import publish
 import notices
+import transitions
 
 
 def targets_for(mode):
@@ -58,8 +60,6 @@ def read_changes(path):
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         raise SystemExit("changelog file is empty")
-    if len(text) > 4000:
-        raise SystemExit("changelog file is longer than 4000 characters")
     for ch in text:
         o = ord(ch)
         if ch in "\n\t":
@@ -149,7 +149,7 @@ def upload_github(info, files, api=_api):
     token = _token()
     repo = common.GITHUB_REPO
     base = f"https://api.github.com/repos/{repo}"
-    tag = f"v{info['version']}"
+    tag = common.github_tag(info["version"])
     sha = info["commit"]
 
     def call(method, path, **kwargs):
@@ -185,7 +185,15 @@ def upload_github(info, files, api=_api):
 
     def checked_assets():
         found = set()
-        for asset in call("GET", path + "/assets?per_page=100"):
+        page = 1
+        assets = []
+        while True:
+            batch = call("GET", path + f"/assets?per_page=100&page={page}")
+            assets.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        for asset in assets:
             name = asset["name"]
             if name not in files or name in found:
                 raise SystemExit(f"unexpected release asset {name}")
@@ -234,6 +242,7 @@ def prepare(mode, changelog=None, build=None):
     credentials = key_set()
     head = _git("rev-parse", "HEAD")
     version, label = common.read_version()
+    channels = transitions.fingerprint(targets, version, common.key_history(), common.load_fido_keys())
     blob = release_archive(build)
     news = (common.news_with_changes(label, changes) if changes else
             common.canonical_news(common.load_news()))
@@ -241,7 +250,7 @@ def prepare(mode, changelog=None, build=None):
     check_dev({"manifest.json": docs["dev/manifest.json"], f"{version}.zip": blob})
     if key_set() != credentials:
         raise SystemExit("signing records changed during preparation")
-    info = dict(key_set=credentials, mode=mode, version=version, label=label, commit=head, changes=changes,
+    info = dict(key_set=credentials, channels=channels, mode=mode, version=version, label=label, commit=head, changes=changes,
                 changelog=_ignore_path(changelog), source_news=source_news_hash())
     if changes:
         require_release_commit(changelog)
@@ -273,7 +282,7 @@ def key_set():
 
 
 def source_news_hash():
-    return hashlib.sha256(common.canonical_news(common.load_news())).hexdigest()
+    return announcements.history_hash()
 
 
 def switch(link, dest):
@@ -295,6 +304,8 @@ def load_stage():
     if info["commit"] != _git("rev-parse", "HEAD") or info["source_news"] != source_news_hash():
         raise SystemExit("commit or news changed since preparation")
     targets = targets_for(info["mode"])
+    if info.get("channels") != transitions.fingerprint(targets, version, common.key_history(), common.load_fido_keys()):
+        raise SystemExit("transition routes changed since preparation")
     blob = (folder / f"{version}.zip").read_bytes()
     news = (folder / "news.json").read_bytes()
     docs = publish.documents(targets, version, label, blob, news)
@@ -306,33 +317,42 @@ def load_stage():
     return folder, info, blob, docs
 
 
-def sign_stage(device):
+def sign_documents(folder, docs, device, keys):
     from sign_manifest import sign
-    folder, info, _, docs = load_stage()
-    keys = common.load_fido_keys()
-    print(f"Signing {info['mode']} version {info['version']} ({info['label']})")
     for name, data in docs.items():
         dest = folder / (name + ".insig")
         print(f"Checking {name}", flush=True)
         if dest.exists():
-            publish.verify(data, dest.read_bytes(), keys)
+            publish.verify_document(name, data, dest.read_bytes(), keys)
             continue
-        assertion = sign(data, device)
-        publish.verify(data, assertion, keys)
+        header = publish.signature_header(name, data)
+        assertion = header + sign(header or data, device)
+        publish.verify_document(name, data, assertion, keys)
         tmp = dest.with_suffix(".insig.new")
         tmp.write_bytes(assertion)
         tmp.replace(dest)
+
+
+def sign_stage(device):
+    folder, info, _, docs = load_stage()
+    print(f"Signing {info['mode']} version {info['version']} ({info['label']})")
+    sign_documents(folder, docs, device,
+                   transitions.signing_keys(info["version"], common.key_history(), common.load_fido_keys()))
     print("Signed. Run python3 update/pipeline.py verify, then promote.")
 
 
 def verified():
     folder, info, blob, docs = load_stage()
     keys = common.load_fido_keys()
+    history = common.key_history()
+    allowed = transitions.signing_keys(info["version"], history, keys)
     signatures = {name: (folder / (name + ".insig")).read_bytes() for name in docs}
-    outputs = {t: publish.assets(t, info["version"], blob, docs, signatures, keys)
+    outputs = {t: publish.assets(t, info["version"], blob, docs, signatures, allowed)
                for t in targets_for(info["mode"])}
+    for target, files in outputs.items():
+        transitions.add_channels(files, target, info["version"], history, keys)
     from client_check import check_release
-    check_release(outputs, keys, info["version"])
+    check_release(outputs, keys, info["version"], history=history)
     print(f"Verified {info['mode']} version {info['version']}")
     return info, outputs
 
@@ -380,6 +400,59 @@ def promote_dev(files):
     print(f"Dev promoted {identity}")
 
 
+def upload_news(files):
+    announcements.upload(files, _api, _token())
+
+
+def save_news(data):
+    tmp = common.NEWS_FILE.with_suffix(".json.new")
+    tmp.write_bytes(data)
+    tmp.replace(common.NEWS_FILE)
+    print("Review and commit update/news.json before the next release.")
+
+
+def news_command(args):
+    pending = stage_root() / "pending-news"
+    if len(args) in (1, 3) and args[0] in announcements.DESTINATIONS:
+        data = (common.news_with_changes(args[1], read_changes(args[2])) if len(args) == 3
+                else common.canonical_news(common.load_news()))
+        folder = announcements.prepare(stage_root(), args[0], data, key_set())
+        switch(pending, folder)
+        print(f"Prepared {args[0]} announcements in {folder}. Review news.json before signing.")
+        return
+    if args not in (["verify"], ["promote"], ["status"]) and not (len(args) == 2 and args[0] == "sign"):
+        raise SystemExit("usage: pipeline.py news dev|github|all [TITLE MESSAGE.txt] | sign DEVICE | verify | promote | status")
+    if not pending.is_dir():
+        raise SystemExit("no pending announcements, prepare news first")
+    folder = pending.resolve(strict=True)
+    destination, data = announcements.load(folder, key_set())
+    print(f"{destination} announcements, {len(data)} bytes in {folder}")
+    if args[0] == "sign":
+        sign_documents(folder, {"news.json": data}, args[1], common.load_fido_keys())
+        return
+    signature = folder / "news.json.insig"
+    if args == ["status"] and not signature.is_file():
+        print("Unsigned")
+        return
+    files = {"news.json": data, "news.json.insig": signature.read_bytes()}
+    keys = common.load_fido_keys()
+    publish.verify_document("news.json", data, files["news.json.insig"], keys)
+    print("Verified signed announcements")
+    if args != ["promote"]:
+        return
+    # Validate the LAN target before making any public change.
+    if destination != "github":
+        generation = announcements.dev_generation(files, keys)
+    if destination != "dev":
+        upload_news(files)
+    if destination != "github":
+        switch(common.UPDATE / "current", generation)
+        print("Dev announcements promoted")
+    # A LAN preview must never become part of the next public changelog.
+    if destination != "dev" and (not common.NEWS_FILE.exists() or common.NEWS_FILE.read_bytes() != data):
+        save_news(data)
+
+
 def promote():
     info, outputs = verified()
     check_dev(outputs["dev"])
@@ -387,18 +460,21 @@ def promote():
         changes = info["changelog"]
         require_release_commit(common.ROOT / changes if changes else None)
         upload_github(info, outputs["github"])
+        transitions.remember("github", outputs["github"])
+        upload_news(outputs["github"])
     promote_dev(outputs["dev"])
+    transitions.remember("dev", outputs["dev"])
     if info["changes"]:
-        tmp = common.NEWS_FILE.with_suffix(".json.new")
-        tmp.write_bytes(outputs["dev"]["news.json"])
-        tmp.replace(common.NEWS_FILE)
-        print("Review and commit update/news.json before the next release.")
+        save_news(outputs["dev"]["news.json"])
 
 
 def status():
     """Report local files only. Never contact a release destination or signer."""
     version, label = common.read_version()
-    result = {"checkout": {"version": version, "label": label, "commit": _git("rev-parse", "HEAD")},
+    history = common.key_history()
+    result = {"checkout": {"version": version, "label": label, "commit": _git("rev-parse", "HEAD"),
+                           "channel": common.channel(history),
+                           "transition": version == common.channel(history)},
               "local_dev": None, "pending": None}
     current = common.UPDATE / "current"
     if not current.exists():
@@ -414,11 +490,11 @@ def status():
         folder, info, blob, docs = load_stage()
         pending.update(mode=info["mode"], version=info["version"], commit=info["commit"],
                        sha256=hashlib.sha256(blob).hexdigest(), signatures={})
-        keys = common.load_fido_keys()
+        keys = transitions.signing_keys(version, common.key_history(), common.load_fido_keys())
         for name, data in docs.items():
             sig = folder / (name + ".insig")
             if sig.exists():
-                publish.verify(data, sig.read_bytes(), keys)
+                publish.verify_document(name, data, sig.read_bytes(), keys)
                 pending["signatures"][name] = "valid"
             else:
                 pending["signatures"][name] = "missing"
@@ -441,7 +517,11 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args and args[0] in ("sign", "verify", "promote") and not stage().is_dir():
             raise SystemExit("no pending release, prepare dev or all first")
-        if args == ["inventory"]:
+        if args in (["transition"], ["transition", "--rotate"]):
+            transitions.begin("--rotate" in args)
+        elif args and args[0] == "news":
+            news_command(args[1:])
+        elif args == ["inventory"]:
             publish.inventory(build)
         elif args == ["dev"]:
             prepare("dev", build=build)
@@ -454,7 +534,7 @@ def main():
         elif args == ["promote"]:
             promote()
         else:
-            raise SystemExit("usage: pipeline.py status | dev [--build DIR] | all CHANGES.txt [--build DIR] | sign DEVICE | verify | promote | inventory [--build DIR]")
+            raise SystemExit("usage: pipeline.py status | dev [--build DIR] | all CHANGES.txt [--build DIR] | sign DEVICE | verify | promote | inventory [--build DIR] | news ... | transition [--rotate]")
 
 
 if __name__ == "__main__":

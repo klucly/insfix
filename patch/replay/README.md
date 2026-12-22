@@ -24,7 +24,7 @@ The host seeds master arrival flags and initial widgets. The test exercises call
 
 The services scenario uses simulated Win32 thread creation and a manually drained queue. It runs the menu hook, late profile transition and update gates without any network access. It checks that the four Steam totals replace only their fields in a real profile.
 
-With Node, Playwright and its Firefox runtime installed, run `node patch/replay/home.js`. Set FIREFOX to the executable path of a compatible Firefox runtime to override the default. With FIREFOX set, the script also works with just the playwright-core package on the Node module path. The test runs the real page with controlled script delivery and counts mutation records under the app, excluding transport script tags. Each cycle delivers all four polls synchronously. Elapsed time excludes disk access and the 500 ms waits.
+With Node, Playwright and its Firefox runtime installed, run `node patch/replay/home.js`. Set FIREFOX to the executable path of a compatible Firefox runtime to override the default. With FIREFOX set, the script also works with just the playwright-core package on the Node module path. The test runs the real page with controlled script delivery and counts mutation records under the app, excluding transport script tags. Each cycle delivers all four polls synchronously. It checks the news revision marker, loading older caches, retrying failed reads and displaying a large post without repeated full reads. Elapsed time excludes disk access and the 500 ms waits.
 
 ## Scoreboard mute
 

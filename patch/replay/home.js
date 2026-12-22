@@ -32,22 +32,31 @@ async function test(page) {
         const seen = new MutationObserver(() => {});
         seen.observe(el("app"), {attributes: true, childList: true, subtree: true, characterData: true});
         const sample = () => seen.takeRecords().length;
+        let newsReads = 0;
         function poll(fail = "") {
             for (const timer of timers) timer.callback();
             const scripts = Object.keys(pending).sort();
-            check(scripts.join() === "announcements.js,menu_filter.js,menu_servers.js,update_status.js", "paths");
+            check(scripts.join() === "announcements_rev.js,menu_filter.js,menu_servers.js,update_status.js", "paths");
             for (const name of scripts) {
                 const script = pending[name];
                 delete pending[name];
                 if (name === fail) script.onerror();
                 else script.onload();
             }
+            if (pending["announcements.js"]) {
+                const news = pending["announcements.js"];
+                delete pending["announcements.js"];
+                ++newsReads;
+                if (fail === "announcements.js") news.onerror();
+                else news.onload();
+            }
         }
         check(timers.length === 4 && timers.every(t => t.delay === 500), "poll intervals");
         window.MENU_FILTER = "both";
         window.PATCH_LABEL = "Test";
         window.ANNOUNCEMENTS_RAW = JSON.stringify({posts: [{label: "A", text: "First"}]});
-        poll();
+        poll("announcements_rev.js");
+        check(el("news-list").textContent.includes("First"), "legacy news cache");
         sample();
         poll();
         const waiting = sample();
@@ -63,6 +72,7 @@ async function test(page) {
         for (let i = 0; i < 100; ++i) poll();
         const elapsed = performance.now() - start;
         const stable = sample();
+        check(newsReads === 1, "unchanged news cache should only load once");
         check(el("join").style.display === "block", "selection");
         const first = el("rows").firstChild;
         const other = ["192.0.2.2", 27015, 1, 32, 20, 0, "Other", "map", "push", 0];
@@ -100,13 +110,17 @@ async function test(page) {
         window.MENU_FILTER = "coop";
         poll();
         check(el("btn-filter").getAttribute("href") === "filt://pvp", "filter ack");
+        window.ANNOUNCEMENTS_REV = "1";
         window.ANNOUNCEMENTS_RAW = "{";
         poll();
         check(el("news-list").textContent.includes("No announcements"), "invalid news");
-        window.ANNOUNCEMENTS_RAW = JSON.stringify({posts: [{text: "Second"}]});
-        poll();
+        window.ANNOUNCEMENTS_REV = "2";
         poll("announcements.js");
+        window.ANNOUNCEMENTS_RAW = JSON.stringify({posts: [{text: "x".repeat(65000) + "Second"}]});
+        poll();
         check(el("news-list").textContent.includes("Second"), "news recovery");
+        poll();
+        check(newsReads === 4, "revision change retries failed read once");
         // A favorite can fall back to an endpoint while its server is offline.
         window.MENU_SERVERS = [
             ["192.0.2.4", 27015, 0, 0, 0, 0, "", "", "", 1],

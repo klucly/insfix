@@ -26,11 +26,13 @@ VERSION_FILE = UPDATE / "VERSION"
 DEV_HOST = str(IPv4Address(os.environ.get("INSFIX_DEV_HOST", "127.0.0.1")))
 DEV_BASE = f"http://{DEV_HOST}:8767"
 DEV_UDP = 8766
-GITHUB_RELEASE_BASE = "https://github.com/klucly/insfix/releases/latest/download"
-GITHUB_MANIFEST = GITHUB_RELEASE_BASE + "/manifest.json"
-GITHUB_SIG = GITHUB_RELEASE_BASE + "/manifest.json.insig"
-GITHUB_NEWS = GITHUB_RELEASE_BASE + "/news.json"
-GITHUB_NEWS_SIG = GITHUB_RELEASE_BASE + "/news.json.insig"
+GITHUB_REPO = "klucly/insfix"
+GITHUB_RELEASES = f"https://github.com/{GITHUB_REPO}/releases"
+GITHUB_RELEASE_BASE = GITHUB_RELEASES + "/latest/download"
+NEWS_BRANCH = "insfix-news"
+GITHUB_NEWS_BASE = f"https://raw.githubusercontent.com/{GITHUB_REPO}/refs/heads/{NEWS_BRANCH}"
+GITHUB_NEWS = GITHUB_NEWS_BASE + "/news.json"
+GITHUB_NEWS_SIG = GITHUB_NEWS + ".insig"
 # Relying party hashed into authenticator data. No trailing newline.
 RP_ID = "update.insfix.dev"
 # Fixed origin inside the clientDataJSON. The key never sees this string.
@@ -40,9 +42,57 @@ CD_SUF = '","origin":"https://update.insfix.dev"}'
 CRED_LEN = 48
 AUTH_LEN = 37
 ASSERT_MAGIC = b"IFA1"
-GITHUB_REPO = "klucly/insfix"
 NEWS_FILE = UPDATE / "news.json"
-NEWS_CAP = 32768
+
+
+def github_tag(version):
+    return f"v{version}"
+
+
+def github_zip_url(version):
+    # A client may not fetch the archive until long after it saw the offer.
+    return f"{GITHUB_RELEASES}/download/{github_tag(version)}/{version}.zip"
+
+
+def channel_manifest(channel):
+    return f"g{channel}-manifest.json"
+
+
+def key_history():
+    """Public receipt verifiers, each ending before the indicated build."""
+    text = (ROOT / "patch/upd_embed.h").read_text(encoding="ascii")
+    history = []
+    for line in text.splitlines():
+        if line.startswith("// UPD_BEFORE "):
+            fields = line.split()
+            if len(fields) != 5 or not all(re.fullmatch("[0-9a-f]{160}", x) for x in fields[3:]):
+                raise SystemExit("invalid receipt key history")
+            history.append((int(fields[2]), [(bytes.fromhex(x[:64]), bytes.fromhex(x[64:]))
+                                             for x in fields[3:]]))
+    validate_history(history, public_keys(), read_version()[0])
+    if f"#define UPD_CHANNEL {channel(history)}" not in text.splitlines():
+        raise SystemExit("update channel differs from receipt history")
+    return history
+
+
+def channel(history):
+    return history[-1][0] if history else 0
+
+
+def validate_history(history, keys, version):
+    previous = 0
+    retired = set()
+    for i, (end, old) in enumerate(history):
+        if not previous < end <= version <= 0xffffffff:
+            raise SystemExit("transition versions must increase through the current build")
+        new = history[i + 1][1] if i + 1 < len(history) else keys
+        if (len(old) != 2 or len(set(pk for pk, _ in old)) != 2
+                or len(set(cred for _, cred in old)) != 2 or not set(old).intersection(new)):
+            raise SystemExit("a transition requires an overlapping trusted credential")
+        retired.update(set(old) - set(new))
+        if any(pk == prior_pk or cred == prior_id for pk, cred in new for prior_pk, prior_id in retired):
+            raise SystemExit("refusing to reuse a retired key or credential ID")
+        previous = end
 
 
 def read_version():
@@ -212,16 +262,23 @@ def canonical_news(posts):
                 raise SystemExit("news post has a control character")
             item[key] = value
         clean.append(item)
-    blob = (json.dumps({"posts": clean}, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
-    if len(blob) > NEWS_CAP or not blob.startswith(b'{"posts":'):
-        raise SystemExit("news file is too large for the client")
-    return blob
+    return (json.dumps({"posts": clean}, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def news_header(body):
+    """Legacy feeds use a direct assertion. Larger feeds authenticate their
+    byte count before the 32-bit client allocates space for the response."""
+    if len(body) <= 32 * 1024:
+        return b""
+    if len(body) > (2**31 - 1 - 80) // 2:
+        raise SystemExit("news cannot fit the 32-bit client's escaped output buffer")
+    return b"IFN1" + len(body).to_bytes(4, "little") + hashlib.sha256(body).hexdigest().encode("ascii") + b"\n"
 
 
 def load_news():
     if not NEWS_FILE.exists():
         return []
-    data = json.loads(NEWS_FILE.read_text(encoding="ascii"))
+    data = json.loads(NEWS_FILE.read_text(encoding="utf-8"))
     posts = data.get("posts") if isinstance(data, dict) else None
     if not isinstance(posts, list):
         raise SystemExit("news.json has no posts list")

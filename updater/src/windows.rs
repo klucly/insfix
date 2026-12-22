@@ -74,7 +74,7 @@ pub fn wait_for_exit(pid: Option<u32>) -> Result<()> {
 }
 
 use crate::{
-    bundle::{Envelope, REQUEST, read},
+    bundle::{Envelope, read},
     install::{Game, check_path},
 };
 use anyhow::Context;
@@ -90,7 +90,13 @@ fn build_version() -> u32 {
     env!("INSFIX_BUILD").parse().expect("numeric build version")
 }
 
-pub fn upgrade(game: &Game, offer: &Envelope, stage: &Path, request: bool) -> Result<bool> {
+pub fn upgrade(
+    game: &Game,
+    offer: &Envelope,
+    stage: &Path,
+    request: bool,
+    offline: bool,
+) -> Result<bool> {
     // A rollback or an older offline bundle must never downgrade the helper.
     if offer.manifest.version <= build_version()
         || game
@@ -119,6 +125,8 @@ pub fn upgrade(game: &Game, offer: &Envelope, stage: &Path, request: bool) -> Re
         .creation_flags(0x08000000);
     if request {
         child.arg("--request");
+    } else if offline {
+        child.arg("--offline");
     }
     child.spawn().context("starting the signed updater")?;
     drop(locked);
@@ -131,9 +139,10 @@ pub fn resume(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Stri
         .context("missing parent")?
         .to_string_lossy()
         .parse()?;
-    let request = match args.next() {
-        None => false,
-        Some(arg) if arg == "--request" => true,
+    let (request, offline) = match args.next() {
+        None => (false, false),
+        Some(arg) if arg == "--request" => (true, false),
+        Some(arg) if arg == "--offline" => (false, true),
         _ => bail!("unexpected handoff arguments"),
     };
     ensure!(args.next().is_none(), "extra handoff arguments");
@@ -173,13 +182,7 @@ pub fn resume(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Stri
         "updater does not match signed package"
     );
     wait_for_exit(None)?;
-    let result = game.run("update", Some(&offer), Some(&exe))?;
-    if request {
-        for name in REQUEST {
-            let _ = fs::remove_file(root.join(name));
-        }
-    }
-    Ok(result)
+    crate::apply_offer(&game, root, &offer, Some(&exe), request, offline)
 }
 
 // A previous generation may still be mapped. Only remove a completed

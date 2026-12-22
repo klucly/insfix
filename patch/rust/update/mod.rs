@@ -75,13 +75,13 @@ fn try_source(
 }
 
 // A valid LAN offer always wins, including a version already installed.
-// Only the successful source can publish its associated news endpoints.
+// Otherwise check the separately signed GitHub feed even without a release.
 fn load_manifest(host: &Host, scratch: &mut [u8], news: &mut News) -> Result<Manifest, Failure> {
     let mut failure = Failure::Offline;
     let (mut address, mut a, mut b) = ([0; 180], [0; 220], [0; 220]);
     if let Some(base) = host.discover(&mut address)
-        && let Some(url) = join(&mut a, base, b"/manifest.json")
-        && let Some(sig) = join(&mut b, base, b"/manifest.json.insig")
+        && let Some(url) = join(&mut a, base, embedded(5).to_bytes())
+        && let Some(sig) = join(&mut b, base, embedded(6).to_bytes())
     {
         match try_source(host, scratch, url, sig) {
             Ok(man) => {
@@ -92,13 +92,22 @@ fn load_manifest(host: &Host, scratch: &mut [u8], news: &mut News) -> Result<Man
             Err(reason) => failure = reason,
         }
     }
-    let man = try_source(host, scratch, embedded(1), embedded(2)).map_err(|e| match e {
-        Failure::Offline => failure,
-        _ => e,
-    })?;
     let _ = join(&mut news.url, b"", embedded(3).to_bytes());
     let _ = join(&mut news.sig, b"", embedded(4).to_bytes());
-    Ok(man)
+    try_source(host, scratch, embedded(1), embedded(2)).map_err(|e| match e {
+        Failure::Offline => failure,
+        _ => e,
+    })
+}
+
+fn store_news(host: &Host, path: &[u8], bytes: &[u8]) -> Option<()> {
+    // Never expose a partial script to the running Home page.
+    let tmp = br"\html\announcements.tmp";
+    host.write(tmp, bytes)?;
+    host.rename(tmp, path).or_else(|| {
+        let _ = host.delete(tmp);
+        None
+    })
 }
 
 fn pull_news(host: &Host, source: &News) -> Option<()> {
@@ -107,17 +116,40 @@ fn pull_news(host: &Host, source: &News) -> Option<()> {
     if url.is_empty() || sig.is_empty() {
         return None;
     }
-    let mut buf = host.allocate(32768 + 2048)?;
-    let (data, assertion) = buf.bytes().split_at_mut_checked(32768)?;
-    let body = host.fetch(url, data)?;
+    // Older feeds are signed directly. For larger ones, authenticate the
+    // length before allocating anything proportional to the response.
+    let mut signed = [0; 73 + 153];
+    let signature = host.fetch(sig, &mut signed)?;
+    let (size, digest) = if signature.len() == 153 {
+        (32 * 1024, None)
+    } else {
+        let (header, assertion) = signature.split_at_checked(73)?;
+        let header = header.strip_suffix(b"\n")?;
+        let fields = header.strip_prefix(b"IFN1")?;
+        if !verified(signature.get(..73)?, assertion) {
+            return None;
+        }
+        let (length, hash) = fields.split_at_checked(4)?;
+        (
+            u32::from_le_bytes(length.try_into().ok()?) as usize,
+            Some(hash),
+        )
+    };
+    let out_size = size.checked_mul(2)?.checked_add(80)?;
+    let mut buf = host.allocate(size)?;
+    let body = host.fetch(url, buf.bytes())?;
     if body.len() < 10 || !body.starts_with(b"{\"posts\":") {
         return None;
     }
-    let signature = host.fetch(sig, assertion)?;
-    if !verified(body, signature) {
+    if let Some(hash) = digest {
+        // The signed header has exactly 64 bytes after the length field.
+        if body.len() != size || unsafe { upd_digest(body.as_ptr(), size, hash.as_ptr()) } != 0 {
+            return None;
+        }
+    } else if !verified(body, signature) {
         return None;
     }
-    let mut output = host.allocate(body.len().checked_mul(2)?.checked_add(80)?)?;
+    let mut output = host.allocate(out_size)?;
     let mut w = Writer {
         bytes: output.bytes(),
         n: 0,
@@ -136,7 +168,17 @@ fn pull_news(host: &Host, source: &News) -> Option<()> {
         }
     }
     w.extend(b"\";\n")?;
-    host.write(br"\html\announcements.js", w.written()?)
+    store_news(host, br"\html\announcements.js", w.written()?)?;
+
+    // Home polls a short revision token, never the entire history.
+    w.n = 0;
+    w.extend(b"window.ANNOUNCEMENTS_REV=\"")?;
+    for &byte in signature.iter().rev().take(12) {
+        w.put(b'a' + (byte >> 4))?;
+        w.put(b'a' + (byte & 15))?;
+    }
+    w.extend(b"\";\n")?;
+    store_news(host, br"\html\announcements_rev.js", w.written()?)
 }
 
 #[unsafe(no_mangle)]
@@ -185,6 +227,9 @@ extern "C" fn rust_upd_run(
         sig: [0; 220],
     };
     let result = load_manifest(host, buf.bytes(), &mut source);
+    if let Some(pending) = pending {
+        pending.write(source);
+    }
     let man = match result {
         Ok(man) => man,
         Err(Failure::Offline) => {
@@ -196,9 +241,6 @@ extern "C" fn rust_upd_run(
             return -1;
         }
     };
-    if let Some(pending) = pending {
-        pending.write(source);
-    }
     if man.version <= unsafe { upd_version() } {
         let _ = status(host, b"same", None);
         return 0;

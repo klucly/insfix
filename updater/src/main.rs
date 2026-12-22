@@ -7,7 +7,10 @@ mod windows;
 
 use anyhow::{Context, Result, bail, ensure};
 use bundle::{Envelope, REQUEST, Source};
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 const LICENSES: &str = concat!(
     include_str!("../../LICENSE"),
@@ -88,19 +91,60 @@ fn run() -> Result<String> {
     windows::wait_for_exit(None)?;
     #[cfg(windows)]
     if let Some(next) = &release
-        && windows::upgrade(&install, next, scratch.path(), request)?
+        && windows::upgrade(&install, next, scratch.path(), request, dir.is_some())?
     {
         // The signed successor owns this directory until it finishes.
         let _ = scratch.keep();
         return Ok(String::new());
     }
-    let result = install.run(action, release.as_ref(), None)?;
+    let Some(offer) = release else {
+        return install.run(action, None, None);
+    };
+    apply_offer(&install, &game, &offer, None, request, dir.is_some())
+}
+
+fn apply_offer(
+    install: &install::Game,
+    game: &Path,
+    offer: &Envelope,
+    helper: Option<&Path>,
+    request: bool,
+    offline: bool,
+) -> Result<String> {
+    let result = install.run("update", Some(offer), helper)?;
     if request {
         for name in REQUEST {
             let _ = fs::remove_file(game.join(name));
         }
     }
-    Ok(result)
+    // Every transition is a complete installation. If the next connection
+    // fails, the game can still start and check its new channel next time.
+    if !offline && offer.manifest.version == env!("INSFIX_CHANNEL").parse::<u32>()? {
+        continue_update(install, offer).with_context(|| {
+            format!(
+                "Build {} installed. Check for updates again to finish the transition",
+                offer.manifest.version
+            )
+        })
+    } else {
+        Ok(result)
+    }
+}
+
+fn continue_update(install: &install::Game, offer: &Envelope) -> Result<String> {
+    let scratch = install.scratch()?;
+    let Some(next) = offer.successor(&scratch.path().join("release"))? else {
+        return Ok("Transition release is current.".into());
+    };
+    #[cfg(windows)]
+    {
+        windows::wait_for_exit(None)?;
+        if windows::upgrade(install, &next, scratch.path(), false, false)? {
+            let _ = scratch.keep();
+            return Ok(String::new());
+        }
+    }
+    install.run("update", Some(&next), None)
 }
 
 fn main() {

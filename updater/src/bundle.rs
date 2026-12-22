@@ -15,8 +15,10 @@ use std::{
 use zip::{CompressionMethod, ZipArchive};
 
 const URL: &str = env!("INSFIX_MANIFEST");
+const RELEASES: &str = env!("INSFIX_RELEASES");
 const KEYS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/UPD_PKS"));
 const IDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/UPD_IDS"));
+const HISTORY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/history"));
 
 pub const REQUEST: [&str; 3] = [
     "insurgency/insfix-request.json",
@@ -66,16 +68,46 @@ pub struct Manifest {
     url: String,
 }
 
-fn verify(msg: &[u8], assertion: &[u8]) -> Result<Manifest> {
+#[derive(Clone, Copy)]
+enum Purpose {
+    Offer,
+    Receipt,
+}
+
+fn signer(id: &[u8], version: u32, purpose: Purpose) -> Result<VerifyingKey> {
+    if let Purpose::Receipt = purpose {
+        for row in HISTORY.chunks_exact(4 + 2 * 80) {
+            if version < u32::from_le_bytes(row[..4].try_into()?) {
+                let pair = row[4..]
+                    .chunks_exact(80)
+                    .find(|pair| &pair[32..] == id)
+                    .context("unknown historical receipt signer")?;
+                return Ok(VerifyingKey::from_bytes(pair[..32].try_into()?)?);
+            }
+        }
+    }
+    let index = IDS
+        .chunks_exact(48)
+        .position(|cred| cred == id)
+        .context("unknown release signer")?;
+    Ok(VerifyingKey::from_bytes(
+        KEYS[index * 32..][..32].try_into()?,
+    )?)
+}
+
+fn verify(msg: &[u8], assertion: &[u8], purpose: Purpose) -> Result<Manifest> {
     ensure!(
         msg.len() <= 4096 && assertion.len() == 153 && assertion.starts_with(b"IFA1"),
         "invalid assertion"
     );
-    let index = IDS
-        .chunks_exact(48)
-        .position(|id| id == &assertion[4..52])
-        .context("unknown release signer")?;
-    let key = VerifyingKey::from_bytes(KEYS[index * 32..][..32].try_into()?)?;
+    let m: Manifest = serde_json::from_slice(msg)?;
+    let key = signer(&assertion[4..52], m.version, purpose)?;
+    if let Purpose::Offer = purpose {
+        ensure!(
+            m.version >= env!("INSFIX_CHANNEL").parse::<u32>()?,
+            "release precedes the active update channel"
+        );
+    }
     let auth = &assertion[52..89];
     ensure!(
         auth[..32] == Sha256::digest(b"update.insfix.dev")[..] && auth[32] & 0xe7 == 5,
@@ -89,7 +121,6 @@ fn verify(msg: &[u8], assertion: &[u8]) -> Result<Manifest> {
     signed.extend(Sha256::digest(client.as_bytes()));
     key.verify_strict(&signed, &Signature::from_slice(&assertion[89..])?)
         .context("release signature mismatch")?;
-    let m: Manifest = serde_json::from_slice(msg)?;
     ensure!(
         m.version > 0 && m.size != 0 && (1..=48).contains(&m.label.len()),
         "invalid release"
@@ -101,6 +132,22 @@ pub enum Source<'a> {
     Github,
     Directory(&'a Path),
     Request(&'a Path),
+    Lan(&'a str),
+}
+
+impl Source<'_> {
+    fn allows_download(&self, version: u32, url: &str) -> bool {
+        match self {
+            Self::Directory(_) => return false,
+            Self::Lan(base) => return url == format!("{base}/{version}.zip"),
+            _ => (),
+        }
+        // The game can queue a signed LAN offer as well as a GitHub release.
+        url == format!("{RELEASES}/download/v{version}/{version}.zip")
+            || (matches!(self, Self::Request(_))
+                && url.starts_with("http://")
+                && url.ends_with(&format!("/{version}.zip")))
+    }
 }
 
 // The on-disk receipt remains compatible with builds 45/46. A short length,
@@ -123,8 +170,44 @@ pub fn hash(path: &Path) -> Result<String> {
 }
 
 impl Envelope {
+    // Follow a bridge using only the original signed source. Recheck the
+    // destination with the successor's own key set before another download.
+    pub fn successor(&self, path: &Path) -> Result<Option<Self>> {
+        let old = &self.manifest;
+        let (source, url) = if old.url.starts_with("http://") {
+            let base = old
+                .url
+                .strip_suffix(&format!("/{}.zip", old.version))
+                .context("invalid transition package URL")?;
+            (
+                Source::Lan(base),
+                format!("{base}/g{}-manifest.json", env!("INSFIX_CHANNEL")),
+            )
+        } else {
+            ensure!(
+                Source::Github.allows_download(old.version, &old.url),
+                "unknown transition source"
+            );
+            (Source::Github, URL.to_owned())
+        };
+        let msg = document(&url, 4096)?;
+        let sig = document(&format!("{url}.insig"), 153)?;
+        let new = verify(&msg, &sig, Purpose::Offer)?;
+        ensure!(new.version >= old.version, "transition offered a downgrade");
+        ensure!(
+            source.allows_download(new.version, &new.url),
+            "transition changed download source"
+        );
+        if new.version == old.version {
+            ensure!(new.sha256 == old.sha256, "conflicting transition version");
+            return Ok(None);
+        }
+        Self::download_verified(source, path, &msg, &sig, new).map(Some)
+    }
+
     pub fn download(source: Source, path: &Path) -> Result<Self> {
         let (msg, sig) = match source {
+            Source::Lan(_) => anyhow::bail!("LAN downloads require a signed game request"),
             Source::Github => (
                 document(URL, 4096)?,
                 document(&format!("{URL}.insig"), 153)?,
@@ -138,38 +221,38 @@ impl Envelope {
                 read(&dir.join(REQUEST[1]), 153)?,
             ),
         };
-        let manifest = verify(&msg, &sig)?;
+        let manifest = verify(&msg, &sig, Purpose::Offer)?;
+        Self::download_verified(source, path, &msg, &sig, manifest)
+    }
+
+    fn download_verified(
+        source: Source,
+        path: &Path,
+        msg: &[u8],
+        sig: &[u8],
+        manifest: Manifest,
+    ) -> Result<Self> {
         let name = format!("{}.zip", manifest.version);
         let mut out = File::create_new(path)?;
         out.write_all(&(msg.len() as u32).to_le_bytes())?;
-        out.write_all(&msg)?;
-        out.write_all(&sig)?;
-        let github = format!("{}/{}", URL.trim_end_matches("/manifest.json"), name);
+        out.write_all(msg)?;
+        out.write_all(sig)?;
         let size = u64::from(manifest.size);
         let local = match source {
             Source::Directory(dir) => Some(dir.join(&name)),
             Source::Request(dir) => {
                 let file = dir.join(REQUEST[2]);
-                if file.try_exists()? {
-                    Some(file)
-                } else {
-                    ensure!(
-                        manifest.url == github
-                            || (manifest.url.starts_with("http://")
-                                && manifest.url.ends_with(&format!("/{name}"))),
-                        "unexpected signed download URL"
-                    );
-                    None
-                }
+                file.try_exists()?.then_some(file)
             }
-            Source::Github => {
-                ensure!(manifest.url == github, "incorrect GitHub package URL");
-                None
-            }
+            Source::Github | Source::Lan(_) => None,
         };
         let length = if let Some(file) = local {
             io::copy(&mut File::open(file)?.take(size + 1), &mut out)?
         } else {
+            ensure!(
+                source.allows_download(manifest.version, &manifest.url),
+                "unexpected signed download URL"
+            );
             io::copy(&mut fetch(&manifest.url, size + 1)?, &mut out)?
         };
         ensure!(length == size, "release length mismatch");
@@ -179,6 +262,14 @@ impl Envelope {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_verified(path, Purpose::Offer)
+    }
+
+    pub fn installed(path: &Path) -> Result<Self> {
+        Self::open_verified(path, Purpose::Receipt)
+    }
+
+    fn open_verified(path: &Path, purpose: Purpose) -> Result<Self> {
         // Read members from the very handle whose bytes passed verification.
         // Allow delete sharing on Windows. The installer also closes the
         // previous receipt before replacement for compatibility with Proton.
@@ -198,7 +289,7 @@ impl Envelope {
         let mut sig = [0; 153];
         file.read_exact(&mut msg)?;
         file.read_exact(&mut sig)?;
-        let manifest = verify(&msg, &sig)?;
+        let manifest = verify(&msg, &sig, purpose)?;
         let offset = (4 + n + 153) as u64;
         ensure!(
             file.metadata()?.len() == offset + u64::from(manifest.size),
@@ -314,5 +405,30 @@ impl Envelope {
             "unlisted archive data"
         );
         Ok(Release { files })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downloads_follow_the_signed_version() {
+        let tagged = format!("{RELEASES}/download/v47/47.zip");
+        for source in [Source::Github, Source::Request(Path::new("."))] {
+            assert!(source.allows_download(47, &tagged));
+            assert!(!source.allows_download(48, &tagged));
+            for path in [
+                "latest/download/47.zip",
+                "download/v48/47.zip",
+                "download/v47/48.zip",
+            ] {
+                assert!(!source.allows_download(47, &format!("{RELEASES}/{path}")));
+            }
+        }
+        let dev = "http://127.0.0.1:8767/47.zip";
+        assert!(Source::Request(Path::new(".")).allows_download(47, dev));
+        assert!(!Source::Github.allows_download(47, dev));
+        assert!(!Source::Directory(Path::new(".")).allows_download(47, &tagged));
     }
 }

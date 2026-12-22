@@ -1,4 +1,5 @@
 """Offline producer-to-client and interrupted promotion tests."""
+import base64
 import hashlib
 import io
 import json
@@ -23,9 +24,41 @@ import notices
 import selftest
 import serve
 import sign_manifest
+import transitions
 
 
 class PublicBuildTest(unittest.TestCase):
+    def test_transition_header_and_key_recovery(self):
+        records = selftest.test_signers((b"A", b"B", b"C", b"D"))
+        a, b, c, d = [(r["pk"], r["cred"]) for r in records]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(common, "ROOT", Path(tmp)):
+            dest = common.ROOT / "patch/upd_embed.h"
+            publish.embed.write_key_header(dest, [a, b], 47)
+            with (patch.object(common, "read_version", return_value=(48, "48")),
+                  patch.object(common, "enrollment_keys", return_value=[c, d])):
+                with self.assertRaisesRegex(SystemExit, "retain the other"):
+                    transitions.begin(True)
+                self.assertEqual(common.public_keys(), [a, b])
+            with (patch.object(common, "read_version", return_value=(48, "48")),
+                  patch.object(common, "enrollment_keys", return_value=[c, b])):
+                transitions.begin(True)
+                self.assertEqual(common.key_history(), [(48, [a, b])])
+                self.assertEqual(common.public_keys(), [c, b])
+                self.assertEqual(transitions.signing_keys(48, common.key_history(), [c, b]), [b])
+                with self.assertRaisesRegex(SystemExit, "increment VERSION"):
+                    transitions.begin(False)
+            with (patch.object(common, "read_version", return_value=(50, "50")),
+                  patch.object(common, "enrollment_keys", return_value=[c, d])):
+                transitions.begin(True)
+                self.assertEqual(common.key_history(), [(48, [a, b]), (50, [c, b])])
+                self.assertEqual(common.public_keys(), [c, d])
+            with patch.object(common, "read_version", return_value=(51, "51")):
+                transitions.begin(False)
+                self.assertEqual(common.channel(common.key_history()), 51)
+                self.assertEqual(common.public_keys(), [c, d])
+                with self.assertRaisesRegex(SystemExit, "retired"):
+                    common.validate_history(common.key_history(), [a, d], 51)
+
     def test_public_build_without_enrollment(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -89,6 +122,7 @@ class ReleaseTest(unittest.TestCase):
         self.change(common, "UPDATE", self.root)
         self.change(common, "NEWS_FILE", self.root / "news.json")
         self.change(common, "load_fido_keys", lambda: self.keys)
+        self.change(common, "key_history", lambda: [])
         self.change(pipeline, "build_full", lambda folder: None)
         self.change(pipeline, "require_release_commit", lambda path: None)
         self.change(pipeline, "_git", lambda *args: "a" * 40)
@@ -167,7 +201,7 @@ class ReleaseTest(unittest.TestCase):
     def test_github_done_before_dev_interruption(self):
         pipeline.prepare("all", self.notes)
         pipeline.sign_stage("fake")
-        with patch.object(pipeline, "upload_github") as github:
+        with patch.object(pipeline, "upload_github") as github, patch.object(pipeline, "upload_news") as feed:
             with patch.object(pipeline, "switch", side_effect=OSError("interrupted dev activation")):
                 with self.assertRaises(OSError):
                     pipeline.promote()
@@ -175,6 +209,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertFalse(common.NEWS_FILE.exists())
             pipeline.promote()
             self.assertEqual(github.call_count, 2)
+            self.assertEqual(feed.call_count, 2)
             self.assertEqual(github.call_args_list[0], github.call_args_list[1])
         self.assertEqual(pipeline.status()["local_dev"]["version"], self.version)
         self.assertEqual(common.NEWS_FILE.read_bytes(), (pipeline.stage() / "news.json").read_bytes())
@@ -190,7 +225,7 @@ class ReleaseTest(unittest.TestCase):
                 raise OSError("news write interrupted")
             return replace(path, dest)
 
-        with patch.object(pipeline, "upload_github") as github:
+        with patch.object(pipeline, "upload_github") as github, patch.object(pipeline, "upload_news"):
             with patch.object(Path, "replace", interrupted):
                 with self.assertRaisesRegex(OSError, "news write interrupted"):
                     pipeline.promote()
@@ -208,6 +243,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.calls, 3)
 
     def test_contract(self):
+        self.notes.write_text("release notes " * 4000)
         pipeline.prepare("all", self.notes)
         self.assertFalse((self.root / "current").exists())
         with self.assertRaises(FileNotFoundError):
@@ -220,7 +256,14 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(dev[notices.NAME], notices.checked())
         self.assertEqual(github[notices.NAME], dev[notices.NAME])
         self.assertEqual(dev["news.json.insig"], github["news.json.insig"])
+        self.assertTrue(dev["news.json.insig"].startswith(b"IFN1"))
+        self.assertEqual(json.loads(dev["news.json"])["posts"][0]["text"], self.notes.read_text().strip())
         self.assertNotEqual(dev["manifest.json"], github["manifest.json"])
+        self.assertEqual(json.loads(dev["manifest.json"])["url"],
+                         f"{common.DEV_BASE}/{self.version}.zip")
+        self.assertEqual(json.loads(github["manifest.json"])["url"],
+                         f"https://github.com/{common.GITHUB_REPO}/releases/download/"
+                         f"v{self.version}/{self.version}.zip")
         with self.assertRaises(SystemExit):
             publish.verify(dev["manifest.json"], github["manifest.json.insig"], self.keys)
         pipeline.promote_dev(dev)
@@ -232,6 +275,258 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             pipeline.verified()
         self.assertEqual(serve.asset_path(self.root / "dev", "news.json").read_bytes(), dev["news.json"])
+
+    def test_independent_announcement(self):
+        pipeline.prepare("dev")
+        pipeline.sign_stage("fake")
+        release = pipeline.stage().resolve()
+        files = pipeline.verified()[1]["dev"]
+        pipeline.promote_dev(files)
+        old = (self.root / "current").resolve()
+        self.notes.write_text("Long post 🌟 " * 6000)
+        with (patch.object(pipeline, "release_archive", side_effect=AssertionError("built a release")),
+              patch.object(common, "read_version", side_effect=AssertionError("used checkout VERSION")),
+              patch.object(pipeline, "upload_github", side_effect=AssertionError("edited a release")),
+              patch.object(pipeline, "upload_news") as github):
+            pipeline.news_command(["all", "Community event", self.notes])
+            pipeline.news_command(["status"])
+            pipeline.news_command(["sign", "fake"])
+            pipeline.news_command(["sign", "fake"])
+            pipeline.news_command(["verify"])
+            github.assert_not_called()
+            self.assertEqual((self.root / "current").resolve(), old)
+            self.assertEqual(self.calls, 3)
+            with patch.object(pipeline, "switch", side_effect=OSError("interrupted")):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    pipeline.news_command(["promote"])
+            self.assertEqual((self.root / "current").resolve(), old)
+            pipeline.news_command(["promote"])
+            pipeline.news_command(["promote"])
+            self.assertEqual(github.call_count, 3)
+            new = github.call_args.args[0]
+        self.assertEqual(set(new), {"news.json", "news.json.insig"})
+        self.assertEqual(pipeline.stage().resolve(), release)
+        self.assertEqual(common.NEWS_FILE.read_bytes(), new["news.json"])
+        post, = common.load_news()
+        self.assertEqual((post["label"], post["text"]), ("Community event", self.notes.read_text().strip()))
+        for name, before in files.items():
+            path = serve.asset_path(self.root / "dev", name)
+            self.assertEqual(path.read_bytes(), new.get(name, before))
+            self.assertEqual((old / name).read_bytes(), before)
+            if name not in new:
+                self.assertTrue(path.samefile(old / name))
+        # A previously staged game release cannot revert a newer announcement.
+        with self.assertRaisesRegex(SystemExit, "news changed"):
+            pipeline.load_stage()
+
+    def test_multiple_pinned_github_transitions(self):
+        records = selftest.test_signers((b"A", b"B", b"C", b"D"))
+        a, b, c, d = [(r["pk"], r["cred"]) for r in records]
+        history = []
+        self.change(common, "key_history", lambda: history)
+        for version, old, signer in ((48, [a, b], records[1]), (55, [c, b], records[2])):
+            history.append((version, old))
+            msg = common.canonical_manifest(version, "Transition", 1234, "a" * 64,
+                                            common.github_zip_url(version))
+            sig = common.sign_assertion_software(msg, signer["seed"], signer["cred"])
+            transitions.remember("github", {"manifest.json": msg, "manifest.json.insig": sig})
+        news = common.canonical_news([])
+        docs = publish.documents(["github"], 72, self.label, self.blob, news)
+        sigs = {name: common.sign_assertion_software(msg, records[3]["seed"], records[3]["cred"])
+                for name, msg in docs.items()}
+        files = publish.assets("github", 72, self.blob, docs, sigs, [c, d])
+        transitions.add_channels(files, "github", 72, history, [c, d])
+        for channel, version, trusted in ((0, 48, [a, b]), (48, 55, [c, b]), (55, 72, [c, d])):
+            name = common.channel_manifest(channel)
+            publish.verify(files[name], files[name + ".insig"], trusted)
+            self.assertEqual(json.loads(files[name])["url"], common.github_zip_url(version))
+        (transitions.archive("github", 48) / "manifest.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            transitions.routes("github", 72, history, [c, d])
+
+    def test_rotation_and_automatic_transition(self):
+        a, b, c = selftest.test_signers((b"A", b"B", b"C"))
+        original = self.keys
+        current = [(c["pk"], c["cred"]), original[1]]
+        history = [(48, original)]
+        server = serve.ThreadingHTTPServer(("127.0.0.1", 0), serve.make_handler(self.root / "dev"))
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.change(common, "DEV_BASE", f"http://127.0.0.1:{server.server_port}")
+        game = self.root / "game"
+        client_check.stock(game, client_check.INPUTS)
+        inner = game / "insurgency"
+        header = self.root / "helper.h"
+
+        def helper(version, keys, previous):
+            publish.embed.write_key_header(header, keys, version, previous)
+            path = publish.compile_helper(header, windows=False)
+            return shutil.copy2(path, self.root / f"helper-{version}")
+
+        def run(exe, *args, ok=True):
+            proc = subprocess.run([exe, *args, "--game", game], text=True, capture_output=True, timeout=30)
+            self.assertEqual(proc.returncode, 0 if ok else 1, proc.stdout + proc.stderr)
+            return proc.stderr
+
+        old = helper(47, original, [])
+        bridge = helper(48, current, history)
+        old_manifest = publish.documents(["dev"], 47, "Old", self.blob, common.canonical_news([]))["dev/manifest.json"]
+        (self.root / "manifest.json").write_bytes(old_manifest)
+        (self.root / "manifest.json.insig").write_bytes(self.sign(old_manifest, "fake"))
+        (self.root / "47.zip").write_bytes(self.blob)
+        run(old, "install", "--bundle", self.root)
+        run(bridge, "verify")  # Key A authenticates saved build 47 only.
+        run(bridge, "update", "--bundle", self.root, ok=False)
+
+        self.change(common, "key_history", lambda: history)
+        self.change(common, "load_fido_keys", lambda: current)
+        self.change(common, "read_version", lambda: (48, "Bridge"))
+        self.signers = [c, c]
+        pipeline.prepare("dev")
+        with self.assertRaisesRegex(SystemExit, "credential"):
+            pipeline.sign_stage("fake")
+        self.signers = [b, b]
+        pipeline.sign_stage("fake")
+        pipeline.promote()
+        transition = (self.root / "current").resolve()
+        self.assertEqual((transition / "g0-manifest.json").read_bytes(),
+                         (transition / "g48-manifest.json").read_bytes())
+
+        self.change(common, "read_version", lambda: (52, "Current"))
+        self.signers = [c, c]
+        self.blob = publish.archive({**self.payload, publish.HOME: b"current"}, self.originals, self.helper)
+        pipeline.prepare("dev")
+        pipeline.sign_stage("fake")
+        pipeline.promote()
+        active = (self.root / "current").resolve()
+        self.assertEqual(json.loads((active / "g0-manifest.json").read_bytes())["version"], 48)
+        self.assertEqual(json.loads((active / "g48-manifest.json").read_bytes())["version"], 52)
+        # The real old game reader queues the bridge even after the signing
+        # key and latest package have changed.
+        binary = self.root / "old-client"
+        client_check.compile_client(binary, original, 47)
+        (inner / "insfix.dev").write_text(common.DEV_BASE)
+        www = self.root / "www"
+        shutil.copytree(active, www)
+        shutil.copy2(transition / "48.zip", www / "48.zip")
+        def click():
+            subprocess.run([binary, "check", inner, www, "queued", "1", "1", "Bridge"], check=True)
+        click()
+        run(bridge, "update", "--request")
+        run(bridge, "verify")
+        self.assertEqual((game / publish.HOME).read_bytes(), b"current")
+        run(bridge, "rollback")
+        run(bridge, "verify")
+        self.assertEqual((game / publish.HOME).read_bytes(), self.payload[publish.HOME])
+
+        # A retired key cannot sign a new offer or a current receipt.
+        msg = (active / "g48-manifest.json").read_bytes()
+        bad = common.sign_assertion_software(msg, a["seed"], a["cred"])
+        (www / "g48-manifest.json.insig").write_bytes(bad)
+        pipeline.switch(self.root / "current", www)
+        click()
+        self.assertIn("Build 48 installed", run(bridge, "update", "--request", ok=False))
+        run(bridge, "verify")
+        self.assertEqual((game / publish.HOME).read_bytes(), self.payload[publish.HOME])
+        receipt = game / ".insfix/installed"
+        receipt.write_bytes(len(msg).to_bytes(4, "little") + msg + bad + self.blob)
+        self.assertIn("unknown release signer", run(bridge, "verify", ok=False))
+        (transitions.archive("dev", 48) / "manifest.json.insig").write_bytes(bad)
+        with self.assertRaises(SystemExit):
+            pipeline.load_stage()
+
+    def test_news_stage_guards(self):
+        pipeline.news_command(["github", "Notice", self.notes])
+        folder = self.root / "staging/pending-news"
+        with patch.object(pipeline, "upload_news") as upload:
+            with self.assertRaises(FileNotFoundError):
+                pipeline.news_command(["promote"])
+            pipeline.news_command(["sign", "fake"])
+            signed = folder / "news.json.insig"
+            saved = signed.read_bytes()
+            signed.write_bytes(b"broken")
+            with self.assertRaisesRegex(SystemExit, "invalid"):
+                pipeline.news_command(["promote"])
+            signed.write_bytes(saved)
+            (folder / "news.json").write_bytes(b"edited")
+            with self.assertRaisesRegex(SystemExit, "staged announcements"):
+                pipeline.news_command(["promote"])
+            upload.assert_not_called()
+            pipeline.news_command(["dev", "LAN only", self.notes])
+            pipeline.news_command(["sign", "fake"])
+            with self.assertRaisesRegex(SystemExit, "dev release"):
+                pipeline.news_command(["promote"])
+            common.NEWS_FILE.write_bytes(common.news_with_changes("Other", "Changed"))
+            with self.assertRaisesRegex(SystemExit, "history changed"):
+                pipeline.news_command(["promote"])
+            upload.assert_not_called()
+
+    def test_dev_news_is_a_preview(self):
+        pipeline.prepare("dev")
+        pipeline.sign_stage("fake")
+        folder, _, blob, docs = pipeline.load_stage()
+        signatures = {name: (folder / (name + ".insig")).read_bytes() for name in docs}
+        pipeline.promote_dev(publish.assets("dev", self.version, blob, docs, signatures, self.keys))
+        with patch.object(pipeline, "upload_news") as github:
+            pipeline.news_command(["dev", "Preview", self.notes])
+            pipeline.news_command(["sign", "fake"])
+            pipeline.news_command(["promote"])
+            github.assert_not_called()
+        self.assertIn(b"Preview", (self.root / "current/news.json").read_bytes())
+        self.assertEqual(common.load_news(), [])
+
+    @patch.dict(os.environ, GH_TOKEN="fixture")
+    def test_github_news_branch(self):
+        refs, commits, blobs, trees = [], {}, {}, {}
+        branch = "refs/heads/insfix-news"
+        def api(method, url, token, payload=None):
+            self.assertEqual(token, "fixture")
+            prefix = f"https://api.github.com/repos/{common.GITHUB_REPO}/git/"
+            self.assertTrue(url.startswith(prefix))
+            path = url[len(prefix):]
+            if (method, path) == ("GET", "matching-refs/heads/insfix-news"):
+                return refs
+            if method == "GET" and path.startswith("commits/"):
+                return commits[path.split("/")[1]]
+            if method == "GET" and path.startswith("trees/"):
+                return trees[path.split("/")[1]]
+            if method == "POST" and path in ("blobs", "trees", "commits"):
+                sha = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+                if path == "blobs":
+                    blobs[sha] = base64.b64decode(payload["content"])
+                elif path == "trees":
+                    self.assertEqual({e["path"] for e in payload["tree"]}, {"news.json", "news.json.insig"})
+                    trees[sha] = payload
+                else:
+                    self.assertEqual(payload["parents"], [refs[0]["object"]["sha"]] if refs else [])
+                    commits[sha] = {"tree": {"sha": payload["tree"]}}
+                return {"sha": sha}
+            if refs:
+                self.assertEqual((method, path, payload["force"]), ("PATCH", branch, False))
+            else:
+                self.assertEqual((method, path, payload["ref"]), ("POST", "refs", branch))
+            refs[:] = [{"ref": branch, "object": {"sha": payload["sha"]}}]
+            return refs[0]
+
+        with patch.object(pipeline, "_api", api):
+            for title in ("First", "Second"):
+                pipeline.news_command(["github", title, self.notes])
+                pipeline.news_command(["sign", "fake"])
+                pipeline.news_command(["promote"])
+                pipeline.news_command(["promote"])
+                self.assertFalse((self.root / "current").exists())
+                self.assertFalse(pipeline.stage().exists())
+            self.assertEqual(len(commits), 2)
+            tree = trees[commits[refs[0]["object"]["sha"]]["tree"]["sha"]]
+            files = {e["path"]: blobs[e["sha"]] for e in tree["tree"]}
+            publish.verify_document("news.json", files["news.json"], files["news.json.insig"], self.keys)
+            self.assertEqual([p["label"] for p in json.loads(files["news.json"])["posts"]], ["Second", "First"])
+            tree["tree"].append({"path": "README.md"})
+            with self.assertRaisesRegex(SystemExit, "unexpected files"):
+                pipeline.news_command(["promote"])
 
     def test_dev_interruption_and_version_reuse(self):
         def generation(v, blob):
@@ -299,6 +594,28 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.blob, publish.archive({**self.payload, publish.CLIENT: path.read_bytes()},
                                                     self.originals, self.helper))
 
+    def test_queued_github_archive_survives_new_release(self):
+        # Move latest between accepting an offer and fetching its ZIP.
+        releases = self.root / common.GITHUB_REPO / "releases"
+        latest = releases / "latest/download"
+        latest.mkdir(parents=True)
+
+        def publish_fixture(version):
+            blob = publish.archive({**self.payload, publish.HOME: str(version).encode()},
+                                   self.originals, self.helper)
+            docs = publish.documents(["github"], version, self.label, blob, common.canonical_news([]))
+            tagged = releases / "download" / f"v{version}"
+            tagged.mkdir(parents=True)
+            (tagged / f"{version}.zip").write_bytes(blob)
+            (latest / "manifest.json").write_bytes(docs["github/manifest.json"])
+
+        publish_fixture(47)
+        queued = json.loads((latest / "manifest.json").read_bytes())
+        publish_fixture(48)
+        self.assertEqual(json.loads((latest / "manifest.json").read_bytes())["version"], 48)
+        path = self.root / urlsplit(queued["url"]).path.lstrip("/")
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), queued["sha256"])
+
     def test_license_travels_with_update(self):
         with zipfile.ZipFile(io.BytesIO(self.blob)) as package:
             self.assertEqual(package.comment, self.notice)
@@ -347,6 +664,7 @@ class ReleaseTest(unittest.TestCase):
                 args.extend(["--bundle", self.root])
             result = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
+            return result.stderr
 
         dll = root / publish.CLIENT
         stage(1, self.blob)
@@ -377,8 +695,34 @@ class ReleaseTest(unittest.TestCase):
         run("install")
         run("verify")
         self.assertEqual(dll.read_bytes(), self.payload[publish.CLIENT])
-        dll.write_bytes(b"damaged")
-        run("verify", False)
+
+        # A changed DLL may be a Steam update or another mod. Check every
+        # managed DLL, including one late in the sorted transaction.
+        def snapshot():
+            return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+        for name in publish.DLLS:
+            path = root / name
+            path.write_bytes(self.originals[name][:-5] + b"steam")
+            # Even a repairable file earlier in the plan must stay untouched.
+            if name == publish.CLIENT:
+                (root / publish.OUTER[0]).unlink()
+            before = snapshot()
+            for action in ("verify", "repair", "uninstall"):
+                with self.subTest(action=action, name=name):
+                    error = run(action, False)
+                    self.assertIn(f"{name} changed outside InsFix", error)
+                    self.assertNotIn("Run repair", error)
+                    self.assertEqual(snapshot(), before)
+            path.write_bytes(self.payload[name])
+            if name == publish.CLIENT:
+                (root / publish.OUTER[0]).write_bytes(self.payload[publish.OUTER[0]])
+
+        dll.write_bytes(self.originals[publish.CLIENT])
+        run("repair")
+        run("verify")
+        dll.unlink()
+        self.assertIn("Run repair", run("verify", False))
         run("repair")
         run("verify")
         changed = self.originals[publish.CLIENT][:-4] + b"next"
@@ -393,8 +737,11 @@ class ReleaseTest(unittest.TestCase):
         run("rollback")
         run("verify")
         self.assertEqual(dll.read_bytes(), self.payload[publish.CLIENT])
+        dll.unlink()
+        (root / publish.OUTER[0]).write_bytes(self.originals[publish.OUTER[0]])
         run("uninstall")
-        self.assertEqual(dll.read_bytes(), self.originals[publish.CLIENT])
+        for name in publish.DLLS:
+            self.assertEqual((root / name).read_bytes(), self.originals[name])
 
     def test_interrupted_inventory_update(self):
         game = self.root / "test game"

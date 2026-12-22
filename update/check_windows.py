@@ -59,7 +59,7 @@ def check(root, signers, pristine, expected):
     def request(number, files, helper):
         package = publish.archive(files, originals, helper)
         msg = common.canonical_manifest(number, label, len(package), hashlib.sha256(package).hexdigest(),
-                                        f"{common.GITHUB_RELEASE_BASE}/{number}.zip")
+                                        common.github_zip_url(number))
         sig = common.sign_assertion_software(msg, signers[0]["seed"], signers[0]["cred"])
         for tail, data in [("json", msg), ("json.insig", sig), ("zip", package)]:
             (game / "insurgency" / f"insfix-request.{tail}").write_bytes(data)

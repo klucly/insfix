@@ -6,7 +6,7 @@
    LAN dev server, then the GitHub release. A newer build stays on the
    Update button until the click installs it. A source that does not
    verify is skipped.
-   HTTPS is accepted only for the GitHub host. */
+   GitHub news is signed separately and can arrive without a release. */
 
 #include <stddef.h>
 #include "upd.h"
@@ -200,6 +200,8 @@ const char *upd_string(unsigned which) {
         case 1: return UPD_GITHUB_MANIFEST;
         case 2: return UPD_GITHUB_SIG;
         case 3: return UPD_GITHUB_NEWS;
+        case 5: return UPD_OFFER;
+        case 6: return UPD_OFFER ".insig";
         default: return UPD_GITHUB_NEWS_SIG;
     }
 }

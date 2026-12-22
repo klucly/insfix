@@ -15,11 +15,11 @@ sys.path.insert(0, str(common.ROOT))
 from patch import build
 
 
-def compile_client(binary, keys, running_version=None):
+def compile_client(binary, keys, running_version=None, history=()):
     src = common.ROOT / "patch"
     work = binary.parent
     header = work / "upd_embed.h"
-    embed.write_key_header(header, keys, running_version)
+    embed.write_key_header(header, keys, running_version, history)
     embed.write_resources(work / "res_embed.h")
     # The test translation unit must use the freshly generated resources,
     # even if a previous production build left headers in patch/.
@@ -44,14 +44,17 @@ def stock(root, pristine):
     (root / publish.HOME).write_bytes(b"original menu")
 
 
-def check_release(outputs, keys, version, pristine=None, expected=None):
+def check_release(outputs, keys, version, pristine=None, expected=None, history=()):
     """Check the game and the external installer against disposable stock."""
     pristine = pristine or INPUTS
     with tempfile.TemporaryDirectory(prefix="insfix-verify-") as tmp:
         root = Path(tmp)
         binary = root / "client"
-        compile_client(binary, keys, running_version=version - 1)
-        helper = publish.compile_helper(root / "upd_embed.h", windows=False)
+        transition = version == common.channel(history)
+        previous = history[-1][1] if transition else keys
+        compile_client(binary, previous, version - 1, history[:-1] if transition else history)
+        embed.write_key_header(root / "helper.h", keys, version, history)
+        helper = publish.compile_helper(root / "helper.h", windows=False)
         for target, files in outputs.items():
             base = common.DEV_BASE if target == "dev" else common.GITHUB_RELEASE_BASE
             install = root / target / "game"
@@ -61,12 +64,22 @@ def check_release(outputs, keys, version, pristine=None, expected=None):
             folder = www / urlsplit(base).path.lstrip("/")
             folder.mkdir(parents=True)
             for name, data in files.items():
-                (folder / name).write_bytes(data)
+                dest = folder / name
+                if target == "github" and name == f"{version}.zip":
+                    dest = www / urlsplit(common.github_zip_url(version)).path.lstrip("/")
+                if target == "github" and name in ("news.json", "news.json.insig"):
+                    dest = www / urlsplit(common.GITHUB_NEWS_BASE).path.lstrip("/") / name
+                if target == "github":
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
             if target == "dev":
                 (game / "insfix.dev").write_text(base)
             label = json.loads(files["manifest.json"])["label"]
             subprocess.run([binary, "boot", game, www, "idle", "0", "0", label], check=True)
-            if not (game / "html/announcements.js").is_file():
+            cache = (game / "html/announcements.js").read_text()
+            if (not cache.startswith("window.ANNOUNCEMENTS_RAW=")
+                    or json.loads(cache.split("=", 1)[1].rstrip(";\n")).encode() != files["news.json"]
+                    or not (game / "html/announcements_rev.js").is_file()):
                 raise SystemExit(f"{target} signed news failed")
             # Large requests carry just the signed metadata. Supply the
             # fixture body locally here so promotion never needs a live URL.
@@ -80,7 +93,17 @@ def check_release(outputs, keys, version, pristine=None, expected=None):
                     raise SystemExit(f"game replaced {name} during handoff")
             def run(*args):
                 subprocess.run([helper, *args, "--game", install], check=True)
-            run("update", "--request")
+            if transition:
+                # The online successor normally looks up the next channel.
+                # Keep verification offline and consume the exact queued bytes.
+                offline = root / target / "offline"
+                offline.mkdir()
+                for suffix, name in (("json", "manifest.json"), ("json.insig", "manifest.json.insig"),
+                                     ("zip", f"{version}.zip")):
+                    (offline / name).hardlink_to(game / ("insfix-request." + suffix))
+                run("update", "--bundle", offline)
+            else:
+                run("update", "--request")
             run("verify")
             if expected:
                 for name in publish.FILES:

@@ -63,8 +63,8 @@ void spam_boot(const struct upd_host *host, struct spam_state *st, int boot);
    file says this build is current asks for another restart. */
 void res_boot(const struct upd_host *host);
 
-/* An empty URL means no queued work. Only a verified manifest can
-   replace the pending source. The news worker owns a separate copy. */
+/* An empty URL means no queued work. A verified LAN manifest selects LAN
+   news. Otherwise the news worker uses the independent GitHub feed. */
 struct news_source {
     char url[220], sig[220];
 };

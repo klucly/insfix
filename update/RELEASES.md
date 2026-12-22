@@ -23,7 +23,7 @@ Run `python3 update/pipeline.py status` to see the checkout version and commit, 
 
 The normal build reads the two public keys and credential IDs in [upd_embed.h](../patch/upd_embed.h), regenerating the version and endpoints from source. The Rust helper reads that same header. No enrollment directories are required for local builds, offline tests or build comparisons.
 
-The release pipeline requires both enrolled public records in the ignored `update/keys/fido-a/` and `update/keys/fido-b/` directories. It checks them against the tracked keys before the official build, signing and verification. For an intentional key transition only, `python3 update/embed.py --from-enrollment` refreshes the tracked public header from those records. Review both entries and the transition plan before committing a change. Keep enrollment directories local. See [updater compatibility](#upgrade-the-updater).
+The release pipeline requires both enrolled public records in the ignored `update/keys/fido-a/` and `update/keys/fido-b/` directories. It checks them against the tracked keys before the official build, signing and verification. Keep enrollment directories local. Replacing a key requires a [transition release](#transition-releases-and-key-recovery).
 
 ## Build once and reuse
 
@@ -40,7 +40,7 @@ Both include the client, Home page, embedded resources, [LICENSE](../LICENSE), [
 
 The producer checks the full build receipt and the original DLL hashes against the ledger. It builds the 32-bit Rust helper using the verified public key header and locked dependencies. `INSFIX_PRISTINE` selects the stock input directory during preparation, verification and promotion. Use the same inputs for each step.
 
-The seven published files are `InsFix.exe`, `VERSION_NUMBER.zip`, `THIRD_PARTY_NOTICES.txt`, `manifest.json`, `manifest.json.insig`, `news.json` and `news.json.insig`. The signed manifest covers the entire stored ZIP. The standalone `InsFix.exe` is copied byte for byte from that ZIP. Users must trust the initial download from the project’s release page. The updater checks the exact signed manifest, size and SHA-256 before reading the package or starting a successor.
+Every release includes `InsFix.exe`, `VERSION_NUMBER.zip`, `THIRD_PARTY_NOTICES.txt`, `manifest.json`, `manifest.json.insig`, `news.json` and `news.json.insig`, plus a signed manifest pair per update channel. The signed manifest covers the entire stored ZIP. The standalone `InsFix.exe` is copied byte for byte from that ZIP. Users must trust the initial download from the project’s release page. The updater checks the exact signed manifest, size and SHA-256 before reading the package or starting a successor.
 
 ### Change the managed files
 
@@ -56,9 +56,32 @@ Edit [files.txt](files.txt), one lowercase game-root path per line. Add each loo
 
 The game checks the signed offer on click. Up to 12 MiB, WinHTTP downloads the ZIP before exit. Above that threshold, only the signed request is passed to the helper. It downloads from the signed URL after exit. Both paths verify the archive before use. The standalone path uses the configured GitHub release.
 
+Clients discover the manifest and its signature under `releases/latest/download/`. The signed GitHub manifest names the ZIP under its own tag, for example `releases/download/v47/47.zip`. Keep earlier tags and assets available so a queued download can finish after another release becomes latest. LAN offers still use the numbered ZIP at the configured dev address.
+
 For a release newer than both the running helper and the installed game, Windows can start a different helper carried inside the verified package. The old helper reads the stored `InsFix.exe` member before interpreting the new inventory. The successor waits for its parent to exit, rechecks the signature, version and its own bytes, and applies the release. It replaces the root helper after game file verification. A replacement error restores the game journal. Game rollback leaves the newer helper in place. A completed staging executable is cleaned up on the next invocation.
 
-Preserve a path from existing clients when changing formats. Keep a signed manifest old clients understand, an address they can reach, a stored `InsFix.exe` member, the parent handoff arguments and compatible readers for previous receipts and backups. Deliver a transition release before dropping an old signing credential or endpoint. Keep an overlapping trusted signer and support for verifying saved receipts. Users who skip the transition may need a manual install. If no trusted signer or discovery path remains, an automatic upgrade cannot be guaranteed.
+Preserve a path from existing clients when changing formats. Keep a signed manifest old clients understand, an address they can reach, a stored `InsFix.exe` member, the parent handoff arguments and compatible readers for previous receipts and backups.
+
+### Transition releases and key recovery
+
+An ordinary release stays on the current update channel. Use a transition when a future release will need a new reader, an installation migration or a different pair of signing keys. The transition itself must work with both generations. Build 47 starts on channel 0. The current pair `g0-manifest.json` and `g0-manifest.json.insig` initially duplicates the ordinary release manifest. The game and standalone helper use the channel compiled into their public header.
+
+1. Increment [VERSION](VERSION) and set the new label. Keep the previous public header in place until the next step. For key rotation, retain one working enrolled key, back up the local enrollment records and replace the other slot's records with those of a newly enrolled credential. Check the replacement public key, credential ID and relying party before proceeding.
+2. Run **one** of the following commands before regenerating the header. Both commands update only the public header and menu label. Neither signs nor publishes.
+
+   ```sh
+   python3 update/pipeline.py transition --rotate
+   # For a transition without a key change
+   python3 update/pipeline.py transition
+   ```
+
+3. Review `patch/upd_embed.h`, `patch/upd_label.inc` and `update/VERSION`. The new channel number equals the transition build. Each `UPD_BEFORE` entry records the previous public credentials and their exclusive upper build boundary. The installer uses this history only to verify saved receipts. New downloads, helper handoffs and announcements use the active pair. Keep older entries when adding another transition.
+4. Follow the normal build, review and signing [steps](#steps). Sign **every document of the transition** with the key shared by the old and new builds. Test on dev first, including the oldest supported installation. Publish that same transition to GitHub before advancing to a higher public version. Subsequent releases can use either current key. To replace both keys, complete two separate transitions, retaining one shared key each time.
+5. Preserve the signed pairs under `update/generations/transitions/{dev,github}/BUILD/`, the corresponding numbered ZIPs under `update/generations/patches/` and the tagged GitHub releases. Back up the local generations separately from the repository. If moving to a fresh checkout, restore the archives before release preparation. The original transition's `manifest.json` and `manifest.json.insig` are the two archive files for each destination. Keep the signed LAN address stable. The pipeline stops for missing or invalid prior routes or a changed LAN package.
+
+For example, if build 48 starts channel 48, the channel 0 pair stays pinned to build 48 on every later release. The channel 48 pair advances normally. A player on 47 can accept one update, exit the game and let the Windows helper install 48, then check channel 48 for any further steps. A later transition repeats this process. Every step verifies its own offer, commits a working installation and keeps one rollback point. If a later download fails, run Update again from the last installed build. Explicit `--bundle` installs stay offline and apply only the supplied release.
+
+If one hardware key is lost, the surviving key can authorize the replacement. If both are unavailable before a transition is signed, existing clients cannot establish new trust automatically. Distribute a manually verified replacement with compatible receipt readers. A rotation cannot revoke trust on installations that have yet to receive it.
 
 ## Distribution notices
 
@@ -79,6 +102,36 @@ The second command checks reproducibility. Review new or changed terms, copyrigh
 Append `--build DIR` to either preparation command to reuse a full private game build. For example, `python3 update/pipeline.py dev --build /tmp/insfix-full` and later `python3 update/pipeline.py all CHANGES.txt --build /tmp/insfix-full` use the same game outputs. The helper is built separately during preparation. Keep the toolchain and source fixed if reusing a version. Each plan needs its own signature checks. Input files, generated headers, public keys, version, resources and DLL hashes must match.
 
 Use `python3 update/pipeline.py inventory --build /tmp/insfix-full` for an inventory of the selected files.
+
+## Announcements
+
+Publish a plain-text post independently of game builds. Start with the current public history in [news.json](news.json). Write the body in a UTF-8 file, then choose one destination. The example prepares a public post. It adds the preparation date and title above the existing posts.
+
+```sh
+python3 update/pipeline.py news github "Community event" MESSAGE.txt
+python3 update/pipeline.py news status
+cat update/staging/pending-news/news.json
+python3 update/pipeline.py news sign /dev/hidrawN
+python3 update/pipeline.py news verify
+```
+
+Use the actual signing device. Review the whole feed, including earlier posts, before signing. One assertion covers the feed for both destinations. **Only when authorized to publish**, run `python3 update/pipeline.py news promote`. No game build, new ZIP, release tag or change to VERSION is involved. The ordinary release commands have a separate pending bundle.
+
+| Destination | Effect of news promotion |
+| --- | --- |
+| `github` | Publish to the dedicated `insfix-news` branch. The first promotion creates it. |
+| `dev` | Preview on an existing signed LAN release. Reuse its exact manifest and package. The preview leaves the public history file alone. |
+| `all` | Publish to GitHub and switch the existing LAN feed. |
+
+To correct, reorder or remove posts, edit `update/news.json` and omit both the title and message file when preparing. For example, `python3 update/pipeline.py news github` stages the edited list exactly in file order. An empty posts list clears the feed. Public promotion saves the history to `update/news.json`. Review and commit it before preparing another release. Retry an interrupted promotion with the same pending bundle. If the source history changed, review the current posts and prepare again.
+
+GitHub publishing uses `GH_TOKEN` or `GITHUB_TOKEN` with repository contents write access. The branch contains only `news.json` and `news.json.insig`. The publisher advances both in one commit and refuses unrelated files or a non-fast-forward change. Anonymous clients need public access. Allow for GitHub caching. Keep the branch separate from `main` and `dev`.
+
+The client checks news at startup and on an update check. A verified LAN offer selects LAN news. Otherwise the client reads the GitHub feed even when no game release is available. A mismatched pair or failed download leaves the previous cache intact. Home polls a small local revision file every 500 ms and loads the full text only on the initial read or a change.
+
+Feeds through 32 KiB keep the original detached signature. Larger feeds use a signed header in `news.json.insig` containing `IFN1`, a little-endian 32-bit byte count, the 64-character SHA-256 digest and a newline, followed by the assertion. The client verifies the header before allocating memory and checks the exact feed before displaying it. There is no editorial length limit. Hosting limits and available 32-bit game memory still apply. Older clients only see small feeds at their original URLs. They need the updated client and Home page for independent GitHub posts and larger feeds.
+
+The ordinary `all` release command still prepends the changelog with the display label from [VERSION](VERSION), keeps a snapshot with the release and updates the same live branch. A regular `dev` build uses the checked-out history.
 
 ## Steps
 
@@ -102,7 +155,7 @@ Use `python3 update/pipeline.py inventory --build /tmp/insfix-full` for an inven
 
 3. Run `python3 update/pipeline.py verify`. This checks exact bytes, credentials and signatures and links the production Rust updater and C verification routines with the staged version minus one to simulate an older compatible client. Each destination runs separately using local fake transport. Boot must remain idle with zero package downloads, verified news must appear and one click must queue the signed request. Small offers download once in-game. Large offers delegate the transfer to the helper and verification supplies the package locally. A native build of the Rust helper installs into a disposable copy, verifies, repairs and uninstalls. The harness never runs a game DLL.
 
-4. **Only when authorized to publish**, run `python3 update/pipeline.py promote`. The command rechecks the pending release. For all, it creates or resumes a GitHub draft pinned to the prepared commit, checks all seven uploaded assets by digest and size, then publishes. Dev promotion switches update/current via a single symlink replacement. After successful all promotion, review and commit the revised update/news.json before the next release.
+4. **Only when authorized to publish**, run `python3 update/pipeline.py promote`. The command rechecks the pending release. For all, it creates or resumes a GitHub draft pinned to the prepared commit, checks every uploaded asset by digest and size, publishes the release and updates the announcements branch. Dev promotion switches update/current via a single symlink replacement. After successful all promotion, review and commit the revised update/news.json before the next release.
 
 5. Confirm the served version, announcement and restart using a test game. A client with access to a valid older LAN offer will still prefer it over GitHub. A running game may need a restart for the new DLL or custom resource directory.
 
@@ -116,6 +169,8 @@ Use `python3 update/pipeline.py inventory --build /tmp/insfix-full` for an inven
 - `python3 update/pipeline.py inventory` writes a local inventory under update/staging. It checks DLL digests against SHA256SUMS.txt and verifies the three embedded resources. All listed files are delivered together. The inventory is neither a signed remote attestation nor a check of the live Steam installation.
 
 ### Restore an installation locally
+
+Before repair or removal, the helper checks existing managed DLLs against the saved originals and the installed release. An unknown DLL stops the entire operation. Keep the file and investigate the installed game version. Missing DLLs can be rebuilt. Rollback still restores the previous snapshot directly.
 
 Close the game before using [the recovery commands](../README.md#verify-repair-or-remove-insfix). Keep a separate backup for release testing. The helper locks `.insfix` during changes. It stores verified original files and absence markers under `stock`, a signed cached package in `installed`, and one previous snapshot under `previous`. It prepares a complete `pending` journal before touching managed files. An ordinary failure restores the journal. After interruption the next invocation restores it before processing the command. If recovery fails, keep `pending`, close the game and retry. Avoid starting Steam verification or another installer during a transaction.
 

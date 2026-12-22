@@ -11,6 +11,7 @@ import common
 import publish
 import client_check
 import selftest
+import transitions
 from patch.build_paths import INPUTS, PATCH
 from patch.pe import parse_pe, pe_checksum
 
@@ -63,6 +64,8 @@ def check(pristine, models, root, wine=False):
     sigs = {path: common.sign_assertion_software(msg, signers[i%2]["seed"], signers[i%2]["cred"])
             for i, (path, msg) in enumerate(docs.items())}
     outputs = {t: publish.assets(t, version, archive, docs, sigs, keys) for t in ["dev", "github"]}
+    for target, files in outputs.items():
+        transitions.add_channels(files, target, version, [], keys)
     client_check.check_release(outputs, keys, version, pristine, verified)
     if wine:
         import check_windows
