@@ -317,7 +317,6 @@ impl Envelope {
 
     // Bootstrap contract: find a signed successor without requiring the old
     // unpacker to understand any of the new payload's file types or policy.
-    #[cfg(windows)]
     pub fn helper(&self) -> Result<Vec<u8>> {
         let mut zip = self.archive()?;
         let mut file = zip.by_name("InsFix.exe")?;

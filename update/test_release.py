@@ -17,6 +17,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import common
+import helper_review
 import client_check
 import pipeline
 import publish
@@ -28,6 +29,37 @@ import transitions
 
 
 class PublicBuildTest(unittest.TestCase):
+    def test_reviewed_helper_inputs(self):
+        expected = helper_review.check()
+        version = common.read_version()[0]
+        with patch.object(common, "read_version", return_value=(version + 1, "next")):
+            self.assertEqual(helper_review.check(), expected)
+        with patch.object(common, "GITHUB_RELEASE_BASE", "https://example.invalid"):
+            with self.assertRaisesRegex(SystemExit, "generated/upd_embed.h"):
+                helper_review.check()
+        with patch.object(helper_review, "tools", return_value={}):
+            with self.assertRaisesRegex(SystemExit, "toolchain"):
+                helper_review.check(building=True)
+
+    def test_helper_tree_excludes_only_build_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "updater/target").mkdir(parents=True)
+            for name in ("LICENSE", notices.NAME, "updater/Cargo.lock"):
+                (root / name).write_bytes(b"old")
+            initial = helper_review.inputs(root, b"header")
+            (root / "updater/target/temp").touch()
+            self.assertEqual(helper_review.inputs(root, b"header"), initial)
+            extra = root / "updater/new.rs"
+            extra.touch()
+            self.assertNotEqual(helper_review.inputs(root, b"header"), initial)
+            extra.unlink()
+            (root / "updater/Cargo.lock").write_bytes(b"changed")
+            self.assertNotEqual(helper_review.inputs(root, b"header"), initial)
+            extra.symlink_to(root / "LICENSE")
+            with self.assertRaisesRegex(SystemExit, "linked helper"):
+                helper_review.inputs(root, b"header")
+
     def test_transition_header_and_key_recovery(self):
         records = selftest.test_signers((b"A", b"B", b"C", b"D"))
         a, b, c, d = [(r["pk"], r["cred"]) for r in records]
@@ -119,6 +151,10 @@ class ReleaseTest(unittest.TestCase):
         self.change(client_check, "INPUTS", pristine)
         self.signers = selftest.test_signers()
         self.keys = [(s["pk"], s["cred"]) for s in self.signers]
+        # Simulated key transitions and MZfixture never invoke a Windows build.
+        reviewed = json.loads(helper_review.BASELINE.read_text())
+        self.change(helper_review, "tools", lambda: reviewed["tools"])
+        self.change(helper_review, "sources", lambda: reviewed["inputs"])
         self.change(common, "UPDATE", self.root)
         self.change(common, "NEWS_FILE", self.root / "news.json")
         self.change(common, "load_fido_keys", lambda: self.keys)
@@ -172,6 +208,20 @@ class ReleaseTest(unittest.TestCase):
         client.write_bytes(b"changed")
         with self.assertRaisesRegex(SystemExit, "output changed"):
             publish.checked_build(folder)
+
+    def test_review_required_before_staging_and_on_resume(self):
+        with patch.object(helper_review, "sources", return_value={}):
+            with self.assertRaisesRegex(SystemExit, "unreviewed"):
+                pipeline.prepare("dev")
+        with patch.object(helper_review, "check", side_effect=["old", "new"]):
+            with self.assertRaisesRegex(SystemExit, "during preparation"):
+                pipeline.prepare("dev")
+        pipeline.prepare("dev")
+        with patch.object(helper_review, "check", return_value="new"):
+            for action in (lambda: pipeline.sign_stage("fake"), pipeline.verified, pipeline.promote):
+                with self.assertRaisesRegex(SystemExit, "review changed"):
+                    action()
+        self.assertEqual(self.calls, 0)
 
     def test_reuse_skips_builder(self):
         with patch.object(pipeline, "build_full", side_effect=AssertionError("unexpected rebuild")):

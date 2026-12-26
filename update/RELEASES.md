@@ -19,6 +19,24 @@ Run `python3 update/pipeline.py status` to see the checkout version and commit, 
 - Allocate a fresh integer and display label in update/VERSION for changed payloads. The deterministic ZIP format changes archive bytes relative to earlier releases, even for the same DLL. **Versions 45 and 46 already have signed local releases.** Reusing the same integer for identical ZIP bytes is supported when promoting dev to GitHub.
 - For GitHub, prepare a clean dev commit with the intended version and source changes, push it, and provide the user's final changelog. Use `GH_TOKEN` or `GITHUB_TOKEN` in the publishing environment with permission to publish releases. The pipeline no longer reads a plaintext credentials file. Private GitHub assets are unavailable to an anonymous game client.
 
+## Review updater changes
+
+Both release modes check [the reviewed helper inputs](helper_review.json) before and after packaging. Signing, verification and promotion reject a different baseline or changed sources. Prepare old pending bundles again. Build number and display label changes are allowed. The generated discovery URLs, signing keys and transition history are covered, so review planned transitions too.
+
+For a game-only change, investigate any difference and restore the reviewed updater inputs. To inspect a deliberate updater or toolchain change, use the release environment and compare a candidate baseline in a temporary directory.
+
+```sh
+review_dir=$(mktemp -d)
+python3 update/helper_review.py > "$review_dir/helper_review.json"
+diff -u update/helper_review.json "$review_dir/helper_review.json"
+(cd updater && cargo test --locked)
+python3 update/check_windows.py
+```
+
+Review the actual source and dependency diff. The Windows rehearsal uses MinGW, Wine, synthetic game files, a disposable prefix and software test keys. It installs N−1, hands off to N, rolls back and forward, then makes the installed N upgrade to N+1 from an offline bundle without the game launcher. Check the exact packaged helper and its stable discovery separately before shipping. Only adopt the candidate baseline with the reviewed changes after testing. Rerun the offline suites with the new baseline before signing.
+
+This comparison catches accidental changes in the updater tree, embedded notices, generated header and reported tool versions. It does not attest to compiled bytes, environment overrides, external Cargo configuration or build caches. Use a trusted release environment. A reviewed baseline cannot guarantee the next update will succeed.
+
 ## Public verification and maintainer signing
 
 The normal build reads the two public keys and credential IDs in [upd_embed.h](../patch/upd_embed.h), regenerating the version and endpoints from source. The Rust helper reads that same header. No enrollment directories are required for local builds, offline tests or build comparisons.
@@ -58,7 +76,7 @@ The game checks the signed offer on click. Up to 12 MiB, WinHTTP downloads the Z
 
 Clients discover the manifest and its signature under `releases/latest/download/`. The signed GitHub manifest names the ZIP under its own tag, for example `releases/download/v47/47.zip`. Keep earlier tags and assets available so a queued download can finish after another release becomes latest. LAN offers still use the numbered ZIP at the configured dev address.
 
-For a release newer than both the running helper and the installed game, Windows can start a different helper carried inside the verified package. The old helper reads the stored `InsFix.exe` member before interpreting the new inventory. The successor waits for its parent to exit, rechecks the signature, version and its own bytes, and applies the release. It replaces the root helper after game file verification. A replacement error restores the game journal. Game rollback leaves the newer helper in place. A completed staging executable is cleaned up on the next invocation.
+For a release newer than both the running helper and the installed game, Windows can start a different helper carried inside the verified package. The old helper reads the stored `InsFix.exe` member before interpreting the new inventory. The successor waits for its parent to exit, rechecks the signature, version and its own bytes, and applies the release. It replaces the root helper after game file verification. Before replacement the running successor reopens the installed receipt under the next launch’s verification policy, compares its signed executable with the running image and verifies a temporary copy before renaming it. Failure at these checks restores game files through the journal and leaves the original helper in place. A later journal finalization error can leave the verified newer helper beside rolled-back game files. Game rollback leaves the newer helper in place. A completed staging executable is cleaned up on the next invocation.
 
 Preserve a path from existing clients when changing formats. Keep a signed manifest old clients understand, an address they can reach, a stored `InsFix.exe` member, the parent handoff arguments and compatible readers for previous receipts and backups.
 

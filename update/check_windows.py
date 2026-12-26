@@ -51,16 +51,21 @@ def check(root, signers, pristine, expected):
 
     older = build(version - 1)
     successor = build(version)
-    if older == successor:
+    recovery = build(version + 1)
+    if len({older, successor, recovery}) != 3:
         raise SystemExit("updater versions should be distinct")
     (game / "InsFix.exe").write_bytes(older)
     originals = {n: (pristine / n).read_bytes() for n in publish.DLLS}
 
-    def request(number, files, helper):
+    def signed_package(number, files, helper):
         package = publish.archive(files, originals, helper)
         msg = common.canonical_manifest(number, label, len(package), hashlib.sha256(package).hexdigest(),
                                         common.github_zip_url(number))
         sig = common.sign_assertion_software(msg, signers[0]["seed"], signers[0]["cred"])
+        return msg, sig, package
+
+    def request(number, files, helper):
+        msg, sig, package = signed_package(number, files, helper)
         for tail, data in [("json", msg), ("json.insig", sig), ("zip", package)]:
             (game / "insurgency" / f"insfix-request.{tail}").write_bytes(data)
 
@@ -100,6 +105,26 @@ def check(root, signers, pristine, expected):
             raise SystemExit("Windows rollback did not restore the matching release")
         if (game / "InsFix.exe").read_bytes() != successor:
             raise SystemExit("Windows rollback changed the upgraded helper")
+
+    # The installed successor must be able to hand off again without a working
+    # game launcher. Check the committed bytes because the parent exits first.
+    recovered = {**expected, publish.HOME: b"recovered menu"}
+    msg, sig, package = signed_package(version + 1, recovered, recovery)
+    bundle = game / "offline recovery"
+    bundle.mkdir()
+    (bundle / "manifest.json").write_bytes(msg)
+    (bundle / "manifest.json.insig").write_bytes(sig)
+    (bundle / f"{version + 1}.zip").write_bytes(package)
+    wine("InsFix.exe", "update", "--bundle", bundle.name)
+    if (game / "InsFix.exe").read_bytes() != recovery:
+        raise SystemExit("the installed Windows helper failed to upgrade itself again")
+    if receipt.read_bytes() != len(msg).to_bytes(4, "little") + msg + sig + package:
+        raise SystemExit("Windows offline recovery did not commit the expected receipt")
+    for name in publish.FILES:
+        if (game / name).read_bytes() != recovered[name]:
+            raise SystemExit(f"Windows offline recovery failed for {name}")
+    wine("InsFix.exe", "verify")
+
     (game / publish.CLIENT).unlink()
     wine("InsFix.exe", "repair")
     if (game / publish.CLIENT).read_bytes() != expected[publish.CLIENT]:
@@ -108,4 +133,26 @@ def check(root, signers, pristine, expected):
     for name in publish.DLLS:
         if (game / name).read_bytes() != (pristine / name).read_bytes():
             raise SystemExit(f"Wine uninstall failed for {name}")
-    print("Win32 launch, wait, helper and receipt replacement, rollback, repair and uninstall passed.")
+    print("Win32 launch, wait, helper and receipt replacement, rollback, outgoing offline upgrade, repair and uninstall passed.")
+
+
+if __name__ == "__main__":
+    # Exercise just the Windows updater without a game build or stock assets.
+    from pathlib import Path
+    import tempfile
+    import notices
+    import selftest
+
+    with tempfile.TemporaryDirectory(prefix="insfix-windows-") as tmp:
+        root = Path(tmp)
+        pristine = root / "stock"
+        files = {name: name.encode() for name in publish.LOOSE}
+        files["LICENSE"] = (common.ROOT / "LICENSE").read_bytes()
+        files[notices.NAME] = notices.checked()
+        for i, name in enumerate(publish.DLLS):
+            path = pristine / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            original = bytes([i]) * 4096
+            path.write_bytes(original)
+            files[name] = original[:-5] + b"patch"
+        check(root, selftest.test_signers(), pristine, files)

@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import announcements
 import common
+import helper_review
 import publish
 import notices
 import transitions
@@ -243,14 +244,18 @@ def prepare(mode, changelog=None, build=None):
     head = _git("rev-parse", "HEAD")
     version, label = common.read_version()
     channels = transitions.fingerprint(targets, version, common.key_history(), common.load_fido_keys())
+    reviewed = helper_review.check(building=True)
     blob = release_archive(build)
+    if helper_review.check(building=True) != reviewed:
+        raise SystemExit("updater review changed during preparation")
     news = (common.news_with_changes(label, changes) if changes else
             common.canonical_news(common.load_news()))
     docs = publish.documents(targets, version, label, blob, news)
     check_dev({"manifest.json": docs["dev/manifest.json"], f"{version}.zip": blob})
     if key_set() != credentials:
         raise SystemExit("signing records changed during preparation")
-    info = dict(key_set=credentials, channels=channels, mode=mode, version=version, label=label, commit=head, changes=changes,
+    info = dict(helper_review=reviewed, key_set=credentials, channels=channels, mode=mode,
+                version=version, label=label, commit=head, changes=changes,
                 changelog=_ignore_path(changelog), source_news=source_news_hash())
     if changes:
         require_release_commit(changelog)
@@ -297,6 +302,8 @@ def load_stage():
     raw = (folder / "plan.json").read_bytes()
     info = json.loads(raw)
     version, label = common.read_version()
+    if info.get("helper_review") != helper_review.check():
+        raise SystemExit("updater review changed since preparation, prepare a new bundle")
     if info["key_set"] != key_set():
         raise SystemExit("public credentials changed since preparation")
     if (version, label) != (info["version"], info["label"]):

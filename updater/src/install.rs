@@ -75,6 +75,21 @@ fn replace(src: &Path, dst: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+// Only promote bytes that the next launch can recover from its installed
+// receipt. Verify the temporary copy before touching the working executable.
+fn promote_helper(image: &[u8], dst: &Path, dir: &Path) -> Result<()> {
+    let mut file = NamedTempFile::new_in(dir)?;
+    file.write_all(image)?;
+    file.as_file().sync_all()?;
+    ensure!(
+        read(file.path(), 32 << 20)? == image,
+        "updater copy differs from the signed image"
+    );
+    file.persist(dst)
+        .with_context(|| format!("replacing {}", dst.display()))?;
+    Ok(())
+}
+
 fn rebuild(stock: &Option<PathBuf>, patch: &Path) -> Result<Vec<u8>> {
     let base = stock.as_deref().context("missing original DLL")?;
     delta::apply(&read(base, 32 << 20)?, &read(patch, 8 << 20)?)
@@ -304,7 +319,17 @@ impl Game {
             // Only a reverified successor, running from a separate directory,
             // promotes itself. Keep the newer helper across game rollbacks.
             if let Some(exe) = helper {
-                replace(exe, &check_path(&self.root, "InsFix.exe")?, &self.state)?;
+                // Reopen under the receipt policy used on the next launch.
+                // Drop the receipt handle before promotion or journal recovery.
+                let image = self
+                    .installed()?
+                    .context("missing installed receipt")?
+                    .helper()?;
+                ensure!(
+                    image == read(exe, 32 << 20)?,
+                    "installed release differs from the running updater"
+                );
+                promote_helper(&image, &check_path(&self.root, "InsFix.exe")?, &self.state)?;
             }
             self.rotate(&self.state.join("pending"), "previous")
         });
@@ -521,11 +546,20 @@ mod tests {
     }
 
     #[test]
-    fn failed_helper_replacement_restores_whole_game() {
+    fn helper_replacement_error_preserves_destination() {
+        let dir = setup();
+        let dst = dir.path().join("InsFix.exe");
+        fs::create_dir(&dst).unwrap();
+        assert!(promote_helper(b"image", &dst, dir.path()).is_err());
+        assert!(dst.is_dir());
+    }
+
+    #[test]
+    fn unreadable_new_receipt_preserves_helper_and_restores_whole_game() {
         let dir = setup();
         let root = dir.path();
         let game = Game::open(root).unwrap();
-        fs::create_dir(root.join("InsFix.exe")).unwrap();
+        fs::write(root.join("InsFix.exe"), b"working").unwrap();
         let new = changes(root);
         game.save("previous", &game.current(new.keys()).unwrap())
             .unwrap();
@@ -535,6 +569,8 @@ mod tests {
             .commit(&new, new[DLL].as_deref(), Some(&new))
             .unwrap_err();
         assert!(err.to_string().contains("rolled back"));
+        assert!(format!("{err:#}").contains("invalid saved release"));
+        assert_eq!(fs::read(root.join("InsFix.exe")).unwrap(), b"working");
         assert_eq!(fs::read(root.join(DLL)).unwrap(), b"current");
         assert!(!root.join(EXTRA).exists() && !root.join(RECEIPT).exists());
         assert!(!game.state.join("pending").exists());
