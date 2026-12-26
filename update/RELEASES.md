@@ -21,7 +21,7 @@ Run `python3 update/pipeline.py status` to see the checkout version and commit, 
 
 ## Review updater changes
 
-Both release modes check [the reviewed helper inputs](helper_review.json) before and after packaging. Signing, verification and promotion reject a different baseline or changed sources. Prepare old pending bundles again. Build number and display label changes are allowed. The generated discovery URLs, signing keys and transition history are covered, so review planned transitions too.
+All release modes check [the reviewed helper inputs](helper_review.json) before and after packaging. Signing, verification and promotion reject a different baseline or changed sources. Prepare old pending bundles again. Build number and display label changes are allowed. The generated discovery URLs, signing keys and transition history are covered, so review planned transitions too.
 
 For a game-only change, investigate any difference and restore the reviewed updater inputs. To inspect a deliberate updater or toolchain change, use the release environment and compare a candidate baseline in a temporary directory.
 
@@ -58,7 +58,7 @@ Both include the client, Home page, embedded resources, [LICENSE](../LICENSE), [
 
 The producer checks the full build receipt and the original DLL hashes against the ledger. It builds the 32-bit Rust helper using the verified public key header and locked dependencies. `INSFIX_PRISTINE` selects the stock input directory during preparation, verification and promotion. Use the same inputs for each step.
 
-Every release includes `InsFix.exe`, `VERSION_NUMBER.zip`, `THIRD_PARTY_NOTICES.txt`, `manifest.json`, `manifest.json.insig`, `news.json` and `news.json.insig`, plus a signed manifest pair per update channel. The signed manifest covers the entire stored ZIP. The standalone `InsFix.exe` is copied byte for byte from that ZIP. Users must trust the initial download from the project’s release page. The updater checks the exact signed manifest, size and SHA-256 before reading the package or starting a successor.
+Every stable or LAN release includes `InsFix.exe`, `VERSION_NUMBER.zip`, `THIRD_PARTY_NOTICES.txt`, `manifest.json`, `manifest.json.insig`, `news.json` and `news.json.insig`, plus a signed manifest pair per update channel. The signed manifest covers the entire stored ZIP. The standalone `InsFix.exe` is copied byte for byte from that ZIP. Users must trust the initial download from the project’s release page. The updater checks the exact signed manifest, size and SHA-256 before reading the package or starting a successor.
 
 ### Change the managed files
 
@@ -151,7 +151,23 @@ Feeds through 32 KiB keep the original detached signature. Larger feeds use a si
 
 The ordinary `all` release command still prepends the changelog with the display label from [VERSION](VERSION), keeps a snapshot with the release and updates the same live branch. A regular `dev` build uses the checked-out history.
 
+## GitHub prereleases
+
+First ship the track-aware helper on stable using `all`. GitHub prerelease promotion requires the same reviewed helper baseline at the commit tagged by Latest. Changes to updater code, compatibility generation, toolchain or signing history must ship on stable first. Use one publisher across machines and keep a backup of `update/generations/builds/`. Signing reserves a number locally even if interrupted. A stable LAN test can reuse its identical bytes for `all`. Never reuse a prerelease number or convert its tag to stable.
+
+1. Use a fresh higher integer across all tracks and a label ending in `-pre.N`, for example `1.1.0-pre.1`. Review the number before signing and leave room for a recovery build. Start from a clean pushed dev commit as for a stable GitHub release.
+2. Run `python3 update/pipeline.py prerelease CHANGES.txt` with the same build inputs as below. The optional `--build DIR` accepts a verified full build. Inspect the plan, release notes and `prerelease/manifest.json`. The signed trailing fields identify the prerelease track and current numeric generation. The ZIP remains at `releases/download/vN/N.zip`.
+3. Use the usual `sign DEVICE` and `verify` commands. One assertion covers the manifest. The unchanged game reader must reject it even at the stable URL. The standalone verifier tests refusal by default, opt-in installation, opt-out, receipt verification and removal.
+4. Only when authorized, use `promote`. It publishes a GitHub prerelease with Latest disabled. Five assets include the helper, numbered ZIP, notices and manifest pair. It verifies unchanged Latest and anonymous downloads, then commits just the active generation's signed pair on `insfix-prerelease`. No LAN, transition archives or announcement feed changes. The changelog appears in GitHub release notes.
+5. If the feed step fails, the prerelease may already be public. Retry the unchanged bundle after checking the remote state and allowing for caching. A previous feed can remain visible until the new pair propagates. Withdrawal cannot revoke queued signed copies. For a broken preview issue a higher corrected build.
+
+The standalone installer always verifies stable first. Only opted-in installations fetch the optional pair at `refs/heads/insfix-prerelease/gG-manifest.json` and its signature on raw.githubusercontent.com. A failed optional check retries once then falls back to stable. A same-number conflict stops the update. A signed stable bridge upgrades a previous generation before the next lookup. `recover` stops after one stable step, so repeat after a bridge if necessary. It still requires a working installer and readable installation state.
+
+The helper owns `.insfix/track` under the installation lock. Only the exact bytes `prerelease\n` enable previews. A missing or malformed selection defaults to release. Repair and rollback preserve the selection. Uninstall resets it before committing removal. Use the [track commands](../README.md#optional-experimental-builds) for changes. The current client has no track setting.
+
 ## Steps
+
+For stable releases and LAN tests, follow the steps below.
 
 1. Prepare **one** destination plan. By default both commands use `INSFIX_MODELS` to build all four DLLs in a private temporary directory, stage output under update/staging and select the pending bundle. Neither publishes. Dev copies the current news. All prepends the supplied changelog and also targets dev.
 

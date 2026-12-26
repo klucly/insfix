@@ -119,3 +119,40 @@ def check_release(outputs, keys, version, pristine=None, expected=None, history=
             if (install / publish.HOME).read_bytes() != b"original menu" or any(
                     (install / name).exists() for name in publish.LOOSE if name != publish.HOME):
                 raise SystemExit(f"{target} failed to restore original assets")
+
+
+def check_prerelease(files, keys, version, history):
+    """The unchanged game must reject even a genuinely signed misrouted preview."""
+    with tempfile.TemporaryDirectory(prefix="insfix-preview-") as tmp:
+        root = Path(tmp)
+        binary = root / "client"
+        compile_client(binary, keys, version - 1, history)
+        embed.write_key_header(root / "helper.h", keys, version, history)
+        helper = publish.compile_helper(root / "helper.h", windows=False)
+        install = root / "game"
+        stock(install, INPUTS)
+        www = root / "www"
+        latest = www / urlsplit(common.GITHUB_RELEASE_BASE).path.lstrip("/")
+        latest.mkdir(parents=True)
+        name = common.channel_manifest(common.channel(history))
+        for suffix in ("", ".insig"):
+            (latest / (name + suffix)).write_bytes(files["manifest.json" + suffix])
+        subprocess.run([binary, "check", install / "insurgency", www, "fail", "-1", "0"], check=True)
+        for name in ("manifest.json", "manifest.json.insig", f"{version}.zip"):
+            (root / name).write_bytes(files[name])
+
+        def run(*args):
+            subprocess.run([helper, *args, "--game", install], check=True)
+
+        refused = subprocess.run([helper, "update", "--bundle", root, "--game", install],
+                                 capture_output=True)
+        if refused.returncode != 1 or b"explicit opt-in" not in refused.stderr:
+            raise SystemExit("default track did not reject the signed prerelease")
+        run("track", "prerelease")
+        run("update", "--bundle", root)
+        run("track", "release")
+        run("verify")
+        run("uninstall")
+        for name in publish.DLLS:
+            if (install / name).read_bytes() != (INPUTS / name).read_bytes():
+                raise SystemExit(f"prerelease failed to restore {name}")

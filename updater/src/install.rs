@@ -154,6 +154,58 @@ impl Game {
             .tempdir_in(&self.state)?)
     }
 
+    pub fn previews(&self) -> bool {
+        let load = || -> Result<bool> {
+            let path = check_path(&self.state, "track")?;
+            if !path.try_exists()? {
+                return Ok(false);
+            }
+            match read(&path, 16)?.as_slice() {
+                b"prerelease\n" => Ok(true),
+                b"release\n" => Ok(false),
+                _ => anyhow::bail!("invalid track setting"),
+            }
+        };
+        load().unwrap_or_else(|error| {
+            eprintln!("Using release: {error:#}");
+            false
+        })
+    }
+
+    pub fn set_track(&self, preview: bool) -> Result<()> {
+        let path = check_path(&self.state, "track")?;
+        let mut file = NamedTempFile::new_in(&self.state)?;
+        file.write_all(if preview {
+            b"prerelease\n"
+        } else {
+            b"release\n"
+        })?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn require_root_helper(&self) -> Result<()> {
+        // A running bridge can be in the staging directory after promoting
+        // its exact image to the game root. Compare bytes, not path spelling.
+        let root = check_path(&self.root, "InsFix.exe")?;
+        ensure!(
+            read(&std::env::current_exe()?, 32 << 20)?
+                == read(&root, 32 << 20)
+                    .context("Place the prerelease-capable InsFix.exe beside insurgency.exe")?,
+            "Run the prerelease-capable InsFix.exe beside insurgency.exe"
+        );
+        Ok(())
+    }
+
+    pub fn authorize(&self, offer: &Envelope) -> Result<()> {
+        if offer.manifest.preview() {
+            ensure!(self.previews(), "prerelease requires explicit opt-in");
+        }
+        Ok(())
+    }
+
     pub fn installed(&self) -> Result<Option<Envelope>> {
         let path = self.state.join("installed");
         if path.try_exists()? {
@@ -401,10 +453,7 @@ impl Game {
                 "refusing a downgrade"
             );
             if new.manifest.version == old.manifest.version {
-                ensure!(
-                    new.manifest.sha256 == old.manifest.sha256,
-                    "conflicting release version"
-                );
+                new.manifest.consistent_with(&old.manifest)?;
                 verify = true;
             }
         }
@@ -475,6 +524,12 @@ impl Game {
         // Proton can refuse to replace or remove an open receipt.
         drop(prior);
         if action != "repair" || first_difference.is_some() {
+            if let Some(incoming) = offer {
+                self.authorize(incoming)?;
+            }
+            if uninstall && self.state.join("track").try_exists()? {
+                self.set_track(false)?;
+            }
             self.commit(&target, helper, added.then_some(&stock))?;
         }
         if uninstall {
@@ -526,6 +581,29 @@ mod tests {
             .iter()
             .map(|s| (s.to_string(), Some(file.clone())))
             .collect()
+    }
+
+    #[test]
+    fn track_requires_exact_consent() {
+        let dir = setup();
+        let game = Game::open(dir.path()).unwrap();
+        assert!(!game.previews());
+        game.set_track(true).unwrap();
+        drop(game);
+        let game = Game::open(dir.path()).unwrap();
+        assert!(game.previews());
+        for data in [
+            "prerelease",
+            "prerelease\nextra",
+            "prerelease\r\n",
+            "invalid",
+            "",
+        ] {
+            fs::write(game.state.join("track"), data).unwrap();
+            assert!(!game.previews());
+        }
+        game.set_track(false).unwrap();
+        assert!(!game.previews());
     }
 
     #[test]

@@ -20,6 +20,7 @@ import common
 import helper_review
 import client_check
 import pipeline
+import prerelease
 import publish
 import notices
 import selftest
@@ -292,6 +293,135 @@ class ReleaseTest(unittest.TestCase):
         self.assertFalse(common.NEWS_FILE.with_suffix(".json.new").exists())
         self.assertEqual(self.calls, 3)
 
+    def test_preview_pipeline(self):
+        with self.assertRaisesRegex(SystemExit, "label"):
+            pipeline.prepare("prerelease", self.notes)
+        self.change(common, "read_version", lambda: (self.version + 1, "1.2-pre.1"))
+        for mode in ("dev", "all"):
+            with self.assertRaisesRegex(SystemExit, "prerelease mode"):
+                pipeline.prepare(mode, self.notes)
+        pipeline.prepare("prerelease", self.notes)
+        pipeline.sign_stage("fake")
+        self.assertEqual(self.calls, 1)
+        info, outputs = pipeline.verified()
+        self.assertEqual(set(outputs), {"prerelease"})
+        files = outputs["prerelease"]
+        self.assertEqual(set(files), {"manifest.json", "manifest.json.insig", "InsFix.exe",
+                                      notices.NAME, f"{self.version + 1}.zip"})
+        doc = json.loads(files["manifest.json"])
+        self.assertEqual((doc["track"], doc["generation"]), ("prerelease", 0))
+        self.assertEqual(doc["url"], common.github_zip_url(self.version + 1))
+        self.assertEqual(pipeline.status()["pending"]["mode"], "prerelease")
+        with (patch.object(pipeline, "verified", return_value=(info, outputs)),
+              patch.object(pipeline, "upload_github") as upload,
+              patch.object(pipeline, "_token", return_value="test"),
+              patch.object(prerelease, "advance", side_effect=[OSError("interrupted"), None]),
+              patch.object(pipeline, "upload_news", side_effect=AssertionError("news touched")),
+              patch.object(pipeline, "promote_dev", side_effect=AssertionError("LAN touched"))):
+            with self.assertRaises(OSError):
+                pipeline.promote()
+            pipeline.promote()
+            self.assertEqual(upload.call_count, 2)
+        self.assertFalse(common.NEWS_FILE.exists())
+        self.assertFalse((self.root / "current").exists())
+        with self.assertRaisesRegex(SystemExit, "reserved"):
+            prerelease.reserve("all", self.version + 1, self.blob, write=True)
+        with self.assertRaisesRegex(SystemExit, "higher"):
+            prerelease.reserve("dev", self.version, self.blob, write=True)
+        with patch.object(common, "key_history", return_value=[(self.version + 1, self.keys)]):
+            with self.assertRaisesRegex(SystemExit, "transition"):
+                pipeline.prepare("prerelease", self.notes)
+
+    def test_preview_helper(self):
+        game = self.root / "game"
+        client_check.stock(game, client_check.INPUTS)
+        header = self.root / "updater.h"
+        publish.embed.write_key_header(header, self.keys)
+        helper = publish.compile_helper(header, windows=False)
+
+        def run(*args, ok=True):
+            result = subprocess.run([helper, *args, "--game", game], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
+            return result.stdout + result.stderr
+
+        def offer(n, generation=None):
+            msg = common.canonical_manifest(n, "Test", len(self.blob), hashlib.sha256(self.blob).hexdigest(),
+                                            common.github_zip_url(n), generation=generation)
+            (self.root / "manifest.json").write_bytes(msg)
+            (self.root / "manifest.json.insig").write_bytes(self.sign(msg, "test"))
+            (self.root / f"{n}.zip").write_bytes(self.blob)
+            for src, ext in [("manifest.json", "json"), ("manifest.json.insig", "json.insig")]:
+                (game / "insurgency" / ("insfix-request." + ext)).write_bytes((self.root / src).read_bytes())
+
+        offline = ("update", "--bundle", self.root)
+        offer(49)
+        run(*offline)
+        offer(50, 0)
+        self.assertIn("explicit opt-in", run("update", "--request", ok=False))
+        (game / "insurgency/insfix-request.zip").write_bytes(self.blob)
+        self.assertIn("explicit opt-in", run("update", "--request", ok=False))
+        run("track", "prerelease")
+        run("update", "--request")
+        offer(51, 1)
+        self.assertIn("generation", run(*offline, ok=False))
+        offer(51, 0)
+        run(*offline)
+        self.assertIn("Selected release. Installed prerelease build 51", run("track", "release"))
+        run("verify")
+        run("repair")
+        offer(50)
+        self.assertIn("downgrade", run(*offline, ok=False))
+        offer(51)
+        self.assertIn("conflicting", run(*offline, ok=False))
+        offer(52)
+        run(*offline)
+        run("track", "prerelease")
+        run("uninstall")
+        self.assertIn("Selected release. Installed none", run("track"))
+
+    @patch.dict(os.environ, GH_TOKEN="dummy")
+    def test_github_preview_flags(self):
+        info = dict(mode="prerelease", version=50, label="test-pre.1", changes="test", commit="a" * 40)
+        latest = dict(id=1, tag_name="v49", draft=False, prerelease=False)
+        release = {}
+        assets = []
+        def api(method, url, token, payload=None, body=None, **kwargs):
+            path = urlsplit(url).path
+            if path.endswith("/latest"):
+                return latest
+            if "/contents/" in path:
+                return {"content": base64.b64encode(helper_review.BASELINE.read_bytes())}
+            if "/matching-refs/" in path:
+                return []
+            if "/git/ref/" in path:
+                return {"object": {"type": "commit", "sha": info["commit"]}}
+            if path.endswith("/releases"):
+                if method == "GET":
+                    return [latest] + ([release] if release else [])
+                self.assertTrue(payload["draft"] and payload["prerelease"])
+                release.update(payload, id=2)
+                return release
+            if path.endswith("/assets"):
+                if method == "GET":
+                    return assets
+                assets.append(dict(name="50.zip", state="uploaded", size=len(body),
+                                   digest="sha256:" + hashlib.sha256(body).hexdigest()))
+                return {}
+            self.assertTrue(path.endswith("/releases/2"))
+            if method == "PATCH":
+                self.assertEqual(payload, {"draft": False, "prerelease": True, "make_latest": "false"})
+                release.update(payload)
+            return release
+
+        with patch.object(prerelease, "confirm_public") as confirm:
+            for _ in range(2):
+                pipeline.upload_github(info, {"50.zip": self.blob}, api)
+            self.assertEqual(confirm.call_count, 2)
+            self.assertEqual(len(assets), 1)
+            release["prerelease"] = False
+            with self.assertRaisesRegex(SystemExit, "conflicting"):
+                pipeline.upload_github(info, {"50.zip": self.blob}, api)
+
     def test_contract(self):
         self.notes.write_text("release notes " * 4000)
         pipeline.prepare("all", self.notes)
@@ -537,7 +667,9 @@ class ReleaseTest(unittest.TestCase):
             prefix = f"https://api.github.com/repos/{common.GITHUB_REPO}/git/"
             self.assertTrue(url.startswith(prefix))
             path = url[len(prefix):]
-            if (method, path) == ("GET", "matching-refs/heads/insfix-news"):
+            if method == "GET" and path.startswith("blobs/"):
+                return {"content": base64.b64encode(blobs[path.split("/")[1]])}
+            if (method, path) == ("GET", "matching-refs/" + branch[5:]):
                 return refs
             if method == "GET" and path.startswith("commits/"):
                 return commits[path.split("/")[1]]
@@ -548,7 +680,8 @@ class ReleaseTest(unittest.TestCase):
                 if path == "blobs":
                     blobs[sha] = base64.b64decode(payload["content"])
                 elif path == "trees":
-                    self.assertEqual({e["path"] for e in payload["tree"]}, {"news.json", "news.json.insig"})
+                    name = "news.json" if branch.endswith("-news") else "g0-manifest.json"
+                    self.assertEqual({e["path"] for e in payload["tree"]}, {name, name + ".insig"})
                     trees[sha] = payload
                 else:
                     self.assertEqual(payload["parents"], [refs[0]["object"]["sha"]] if refs else [])
@@ -577,6 +710,23 @@ class ReleaseTest(unittest.TestCase):
             tree["tree"].append({"path": "README.md"})
             with self.assertRaisesRegex(SystemExit, "unexpected files"):
                 pipeline.news_command(["promote"])
+
+        refs.clear()
+        branch = "refs/heads/insfix-prerelease"
+        with patch.object(prerelease, "confirm_public"):
+            def pair(n):
+                msg = common.canonical_manifest(n, "test-pre.1", 1, "a"*64, common.github_zip_url(n), generation=0)
+                return {"manifest.json": msg, "manifest.json.insig": self.sign(msg, "fake")}
+
+            first = pair(50)
+            prerelease.advance(first, api, "fixture")
+            prerelease.advance(first, api, "fixture")
+            self.assertEqual(len(commits), 3)
+            prerelease.advance(pair(51), api, "fixture")
+            self.assertEqual(len(commits), 4)
+            with self.assertRaisesRegex(SystemExit, "stale"):
+                prerelease.advance(first, api, "fixture")
+
 
     def test_dev_interruption_and_version_reuse(self):
         def generation(v, blob):

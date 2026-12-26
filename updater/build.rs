@@ -74,6 +74,13 @@ fn main() {
     let releases = url
         .strip_suffix(&format!("/latest/download/g{channel}-manifest.json"))
         .expect("expected a GitHub latest release manifest URL");
+    let repo = releases
+        .strip_prefix("https://github.com/")
+        .and_then(|path| path.strip_suffix("/releases"))
+        .expect("expected a GitHub repository");
+    println!(
+        "cargo:rustc-env=INSFIX_PREVIEW=https://raw.githubusercontent.com/{repo}/refs/heads/insfix-prerelease/g{channel}-manifest.json"
+    );
     println!("cargo:rustc-env=INSFIX_MANIFEST={url}");
     println!("cargo:rustc-env=INSFIX_RELEASES={releases}");
 }

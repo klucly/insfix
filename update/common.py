@@ -29,6 +29,7 @@ DEV_UDP = 8766
 GITHUB_REPO = "klucly/insfix"
 GITHUB_RELEASES = f"https://github.com/{GITHUB_REPO}/releases"
 GITHUB_RELEASE_BASE = GITHUB_RELEASES + "/latest/download"
+PRERELEASE_BRANCH = "insfix-prerelease"
 NEWS_BRANCH = "insfix-news"
 GITHUB_NEWS_BASE = f"https://raw.githubusercontent.com/{GITHUB_REPO}/refs/heads/{NEWS_BRANCH}"
 GITHUB_NEWS = GITHUB_NEWS_BASE + "/news.json"
@@ -133,13 +134,17 @@ def manifest_url_ok(url):
     return host == "github.com" or host.endswith(".githubusercontent.com")
 
 
-def canonical_manifest(version, label, size, sha_hex, url):
+def canonical_manifest(version, label, size, sha_hex, url, *, generation=None):
     if not manifest_url_ok(url):
         raise SystemExit("manifest zip URL is not one the client will fetch")
     text = (
         '{"version":%d,"label":"%s","size":%d,"sha256":"%s","url":"%s"}\n'
         % (version, label, size, sha_hex, url)
     )
+    if generation is not None:
+        if url != github_zip_url(version) or not 0 <= generation < version:
+            raise SystemExit("invalid prerelease source or generation")
+        text = text[:-2] + ',"track":"prerelease","generation":%d}\n' % generation
     return text.encode("ascii")
 
 

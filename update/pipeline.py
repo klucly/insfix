@@ -5,6 +5,7 @@ import hashlib
 import tempfile
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -17,16 +18,19 @@ import announcements
 import common
 import helper_review
 import publish
+import prerelease
 import notices
 import transitions
 
 
 def targets_for(mode):
+    if mode == "prerelease":
+        return [mode]
     if mode == "dev":
         return ["dev"]
     if mode == "all":
         return ["dev", "github"]
-    raise SystemExit("usage: python3 update/pipeline.py dev|all")
+    raise SystemExit("usage: python3 update/pipeline.py dev|all|prerelease")
 
 
 def build_full(folder):
@@ -156,25 +160,35 @@ def upload_github(info, files, api=_api):
     def call(method, path, **kwargs):
         return api(method, base + path, token, **kwargs)
 
-    def check_tag():
-        refs = call("GET", f"/git/matching-refs/tags/{tag}")
-        for ref in refs:
-            if ref["ref"] == "refs/tags/" + tag and ref["object"]["sha"] != sha:
-                raise SystemExit("existing tag points elsewhere")
+    def check_order(name):
+        if re.fullmatch(r"v[0-9]+", name) and int(name[1:]) > info["version"]:
+            raise SystemExit("a newer GitHub build already exists")
 
-    check_tag()
-    page = 1
-    matches = []
-    while True:
-        releases = call("GET", f"/releases?per_page=100&page={page}")
-        matches.extend(r for r in releases if r["tag_name"] == tag)
-        if len(releases) < 100:
-            break
-        page += 1
+    def remote_state():
+        for ref in call("GET", "/git/matching-refs/tags/v"):
+            name = ref["ref"].removeprefix("refs/tags/")
+            check_order(name)
+            if name == tag and ref["object"]["sha"] != sha:
+                raise SystemExit("existing tag points elsewhere")
+        page = 1
+        matches = []
+        while True:
+            releases = call("GET", f"/releases?per_page=100&page={page}")
+            for item in releases:
+                check_order(item["tag_name"])
+                if item["tag_name"] == tag:
+                    matches.append(item)
+            if len(releases) < 100:
+                return matches
+            page += 1
+
+    preview = info.get("mode") == "prerelease"
+    before = prerelease.stable(call, info["version"]) if preview else None
+    matches = remote_state()
     if len(matches) > 1:
         raise SystemExit("ambiguous releases for " + tag)
     expected = dict(tag_name=tag, target_commitish=sha, name=info["label"],
-                    body=info["changes"], prerelease=False)
+                    body=info["changes"], prerelease=preview)
     release = matches[0] if matches else call("POST", "/releases", payload=dict(expected, draft=True))
     for key, value in expected.items():
         actual = release[key]
@@ -220,10 +234,25 @@ def upload_github(info, files, api=_api):
     if checked_assets() != set(files):
         raise SystemExit("draft incomplete")
     if release["draft"]:
-        check_tag()
-        result = call("PATCH", path, payload={"draft": False})
+        current = remote_state()
+        if (len(current) != 1 or current[0]["id"] != release["id"] or not current[0]["draft"]
+                or current[0]["prerelease"] != preview):
+            raise SystemExit("GitHub draft changed during upload")
+        if preview and prerelease.stable(call, info["version"]) != before:
+            raise SystemExit("stable Latest changed during upload")
+        flags = {"draft": False, "prerelease": preview}
+        if preview:
+            flags["make_latest"] = "false"
+        result = call("PATCH", path, payload=flags)
         if result["draft"]:
             raise SystemExit("GitHub draft still unpublished")
+    if preview:
+        published = call("GET", path)
+        if (published["draft"] or not published["prerelease"] or published["tag_name"] != tag
+                or call("GET", "/git/ref/tags/" + tag)["object"]["sha"] != sha
+                or prerelease.stable(call, info["version"]) != before):
+            raise SystemExit("cannot confirm prerelease or unchanged stable Latest")
+        prerelease.confirm_public(f"{common.GITHUB_RELEASES}/download/{tag}", files)
     print(f"GitHub release {tag} complete")
 
 
@@ -237,26 +266,31 @@ def stage():
 
 def prepare(mode, changelog=None, build=None):
     targets = targets_for(mode)
-    changes = read_changes(changelog) if mode == "all" else None
+    changes = read_changes(changelog) if mode != "dev" else None
     if changes:
         require_release_commit(changelog)
     credentials = key_set()
     head = _git("rev-parse", "HEAD")
     version, label = common.read_version()
-    channels = transitions.fingerprint(targets, version, common.key_history(), common.load_fido_keys())
+    preview = mode == "prerelease"
+    prerelease.validate(mode, version, label)
+    channels = transitions.fingerprint([] if preview else targets, version, common.key_history(), common.load_fido_keys())
     reviewed = helper_review.check(building=True)
     blob = release_archive(build)
     if helper_review.check(building=True) != reviewed:
         raise SystemExit("updater review changed during preparation")
-    news = (common.news_with_changes(label, changes) if changes else
-            common.canonical_news(common.load_news()))
+    news = None
+    if not preview:
+        news = (common.news_with_changes(label, changes) if changes
+                else common.canonical_news(common.load_news()))
     docs = publish.documents(targets, version, label, blob, news)
-    check_dev({"manifest.json": docs["dev/manifest.json"], f"{version}.zip": blob})
+    check_dev({"manifest.json": docs[f"{targets[0]}/manifest.json"], f"{version}.zip": blob}, preview=preview)
+    prerelease.reserve(mode, version, blob, write=False)
     if key_set() != credentials:
         raise SystemExit("signing records changed during preparation")
     info = dict(helper_review=reviewed, key_set=credentials, channels=channels, mode=mode,
                 version=version, label=label, commit=head, changes=changes,
-                changelog=_ignore_path(changelog), source_news=source_news_hash())
+                changelog=_ignore_path(changelog), source_news=None if preview else source_news_hash())
     if changes:
         require_release_commit(changelog)
     if _git("rev-parse", "HEAD") != head:
@@ -308,13 +342,16 @@ def load_stage():
         raise SystemExit("public credentials changed since preparation")
     if (version, label) != (info["version"], info["label"]):
         raise SystemExit("VERSION changed since preparation")
-    if info["commit"] != _git("rev-parse", "HEAD") or info["source_news"] != source_news_hash():
+    preview = info["mode"] == "prerelease"
+    prerelease.validate(info["mode"], version, label)
+    if info["commit"] != _git("rev-parse", "HEAD") or (not preview and info["source_news"] != source_news_hash()):
         raise SystemExit("commit or news changed since preparation")
     targets = targets_for(info["mode"])
-    if info.get("channels") != transitions.fingerprint(targets, version, common.key_history(), common.load_fido_keys()):
+    routes = transitions.fingerprint([] if preview else targets, version, common.key_history(), common.load_fido_keys())
+    if info.get("channels") != routes:
         raise SystemExit("transition routes changed since preparation")
     blob = (folder / f"{version}.zip").read_bytes()
-    news = (folder / "news.json").read_bytes()
+    news = None if preview else (folder / "news.json").read_bytes()
     docs = publish.documents(targets, version, label, blob, news)
     if hashlib.sha256(raw + blob + b"".join(docs.values())).hexdigest() != folder.name:
         raise SystemExit("staged contents changed")
@@ -341,7 +378,8 @@ def sign_documents(folder, docs, device, keys):
 
 
 def sign_stage(device):
-    folder, info, _, docs = load_stage()
+    folder, info, blob, docs = load_stage()
+    prerelease.reserve(info["mode"], info["version"], blob, write=True)
     print(f"Signing {info['mode']} version {info['version']} ({info['label']})")
     sign_documents(folder, docs, device,
                    transitions.signing_keys(info["version"], common.key_history(), common.load_fido_keys()))
@@ -356,15 +394,19 @@ def verified():
     signatures = {name: (folder / (name + ".insig")).read_bytes() for name in docs}
     outputs = {t: publish.assets(t, info["version"], blob, docs, signatures, allowed)
                for t in targets_for(info["mode"])}
-    for target, files in outputs.items():
-        transitions.add_channels(files, target, info["version"], history, keys)
-    from client_check import check_release
-    check_release(outputs, keys, info["version"], history=history)
+    prerelease.reserve(info["mode"], info["version"], blob, write=False)
+    import client_check
+    if info["mode"] == "prerelease":
+        client_check.check_prerelease(outputs["prerelease"], keys, info["version"], history)
+    else:
+        for target, files in outputs.items():
+            transitions.add_channels(files, target, info["version"], history, keys)
+        client_check.check_release(outputs, keys, info["version"], history=history)
     print(f"Verified {info['mode']} version {info['version']}")
     return info, outputs
 
 
-def check_dev(files):
+def check_dev(files, *, preview=False):
     version = json.loads(files["manifest.json"])["version"]
     current = common.UPDATE / "current"
     if not current.exists():
@@ -375,7 +417,7 @@ def check_dev(files):
     for folder in (common.UPDATE / "dev", common.UPDATE / "generations" / "packages",
                    common.UPDATE / "generations" / "patches"):
         path = folder / f"{version}.zip"
-        if path.exists() and path.read_bytes() != files[path.name]:
+        if path.exists() and (preview or path.read_bytes() != files[path.name]):
             raise SystemExit("version already used for different bytes, increment VERSION")
 
 
@@ -462,6 +504,14 @@ def news_command(args):
 
 def promote():
     info, outputs = verified()
+    if info["mode"] == "prerelease":
+        changes = info["changelog"]
+        require_release_commit(common.ROOT / changes if changes else None)
+        files = outputs["prerelease"]
+        check_dev(files, preview=True)
+        upload_github(info, files)
+        prerelease.advance(files, _api, _token())
+        return
     check_dev(outputs["dev"])
     if "github" in outputs:
         changes = info["changelog"]
@@ -516,14 +566,14 @@ def main():
         print(json.dumps(status(), indent=2))
         return
     build = None
-    if len(args) >= 3 and args[-2] == "--build" and args[0] in ("dev", "all", "inventory"):
+    if len(args) >= 3 and args[-2] == "--build" and args[0] in ("dev", "all", "prerelease", "inventory"):
         build = Path(args[-1]).resolve(strict=True)
         args = args[:-2]
     stage_root().mkdir(exist_ok=True)
     with (stage_root() / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args and args[0] in ("sign", "verify", "promote") and not stage().is_dir():
-            raise SystemExit("no pending release, prepare dev or all first")
+            raise SystemExit("no pending release, prepare dev, all or prerelease first")
         if args in (["transition"], ["transition", "--rotate"]):
             transitions.begin("--rotate" in args)
         elif args and args[0] == "news":
@@ -532,8 +582,8 @@ def main():
             publish.inventory(build)
         elif args == ["dev"]:
             prepare("dev", build=build)
-        elif len(args) == 2 and args[0] == "all":
-            prepare("all", args[1], build)
+        elif len(args) == 2 and args[0] in ("all", "prerelease"):
+            prepare(args[0], args[1], build)
         elif len(args) == 2 and args[0] == "sign":
             sign_stage(args[1])
         elif args == ["verify"]:
@@ -541,7 +591,7 @@ def main():
         elif args == ["promote"]:
             promote()
         else:
-            raise SystemExit("usage: pipeline.py status | dev [--build DIR] | all CHANGES.txt [--build DIR] | sign DEVICE | verify | promote | inventory [--build DIR] | news ... | transition [--rotate]")
+            raise SystemExit("usage: pipeline.py status | dev [--build DIR] | all CHANGES.txt [--build DIR] | prerelease CHANGES.txt [--build DIR] | sign DEVICE | verify | promote | inventory [--build DIR] | news ... | transition [--rotate]")
 
 
 if __name__ == "__main__":

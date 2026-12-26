@@ -6,14 +6,14 @@
     "updater/.cargo/config.toml": "b85798549cb013873d37c8ac8beca310e96ded2df6b3e8a85d7478b3df1896f4",
     "updater/Cargo.lock": "5c9cfc11cb72d1ed8e2883299d746c6fbcd572bc63f923efd0eb5a12f42b817a",
     "updater/Cargo.toml": "1820fd0c52adddebd9ead6132301add060a18f5a62e71eb35993005cc736a6e5",
-    "updater/build.rs": "bc820a258255c859a01400c2e4592d6c998c24d2a4ce0bd56d73d71766197e30",
+    "updater/build.rs": "356e8669fd7c97ab43fb779aa116a66aaeafd8b987122b998f9ee13bde259716",
     "updater/legacy-paths.txt": "4fbd0851492e6aa0d7beaaa6fc1c6e5591fb7b688488841d3d1c8afaf4781bbf",
-    "updater/src/bundle.rs": "730afd307163631912caf65c13ca0f257582ef3ba3def52ddbdfb5f223deb6c4",
+    "updater/src/bundle.rs": "db7ecfdf097e31a8e484e443a2a02145963f0417f89b57d03878146dc0c9f239",
     "updater/src/delta.rs": "79ab3a38d7ab1dd9d9f8c3f898431c872fbc2269c3f8a6a3de9c4585bfbf799d",
-    "updater/src/install.rs": "14136ce10b69766e3faa85aa8db64f9b73984d7d92c4b4fe7104a0fc937f5c9a",
+    "updater/src/install.rs": "346f7fb74365161d381d44f5890bffaa687ccaf6ffb3ade87c9734a7e2b88eef",
     "updater/src/layout.rs": "d0b096e3b3586319275d8b676313b8f34468f2d0389944802f2ec6f1f0e4d93a",
-    "updater/src/main.rs": "2a408ada4ad682f9d9e6dd8d8ad8bdb3650a7849c5c06ae88ce0f34c4b73ae5f",
-    "updater/src/windows.rs": "87e87ed415ee008f199e0ceb92d35013d3f51e018b82edff725d7ca1cc75ed9a"
+    "updater/src/main.rs": "b55f4bea64504531474f3bfa070036f0711534ed29711ecce46e96da27cea9e8",
+    "updater/src/windows.rs": "ed5c92cf8f6316dec7d8c1ce257791e379d57d753d7a05a8753db118e538a9b6"
   },
   "tools": {
     "cargo": "cargo 1.92.0 (344c4567c 2025-10-21)",

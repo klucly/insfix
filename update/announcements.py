@@ -84,10 +84,12 @@ def dev_generation(files, keys):
         return dest
 
 
-def upload(files, api, token):
+def upload(files, api, token, *, branch_name=common.NEWS_BRANCH, check_previous=None):
     """Publish both files in a single commit on a dedicated GitHub branch."""
     base = f"https://api.github.com/repos/{common.GITHUB_REPO}/git"
-    branch = "heads/" + common.NEWS_BRANCH
+    branch = "heads/" + branch_name
+    topic = "prereleases" if check_previous else "announcements"
+    names = tuple(files) if check_previous else NEWS
     ref = "refs/" + branch
 
     def call(method, path, **kwargs):
@@ -99,23 +101,26 @@ def upload(files, api, token):
     if head:
         previous = call("GET", "/commits/" + head)["tree"]["sha"]
         tree = call("GET", "/trees/" + previous)
-        if (tree.get("truncated") or {entry["path"] for entry in tree["tree"]} != set(NEWS)
-                or any(entry["mode"] != "100644" for entry in tree["tree"])):
+        if tree.get("truncated") or any(entry.get("mode") != "100644" for entry in tree["tree"]):
+            raise SystemExit(f"unexpected files on the {topic} branch")
+        if check_previous:
+            check_previous(tree["tree"], call)
+        elif {entry["path"] for entry in tree["tree"]} != set(NEWS):
             raise SystemExit("unexpected files on the announcements branch")
     entries = []
-    for name in NEWS:
+    for name in names:
         content = base64.b64encode(files[name]).decode("ascii")
         blob = call("POST", "/blobs", payload=dict(content=content, encoding="base64"))
         entries.append(dict(path=name, mode="100644", type="blob", sha=blob["sha"]))
     tree = call("POST", "/trees", payload=dict(tree=entries))["sha"]
     if tree == previous:
-        print("GitHub announcements already current")
+        print(f"GitHub {topic} already current")
         return
     # Keep account email settings and local checkout history out of this branch.
     owner = common.GITHUB_REPO.split("/")[0]
     identity = dict(name="InsFix", email=f"{owner}@users.noreply.github.com")
     commit = call("POST", "/commits", payload=dict(
-        message="Publish signed InsFix announcements", tree=tree, parents=[head] if head else [],
+        message=f"Publish signed InsFix {topic}", tree=tree, parents=[head] if head else [],
         author=identity, committer=identity))
     sha = commit["sha"]
     if head:
@@ -123,5 +128,5 @@ def upload(files, api, token):
     else:
         result = call("POST", "/refs", payload=dict(ref=ref, sha=sha))
     if result["ref"] != ref or result["object"]["sha"] != sha:
-        raise SystemExit("could not confirm the announcements branch")
-    print(f"GitHub announcements published at {sha}")
+        raise SystemExit(f"could not confirm the {topic} branch")
+    print(f"GitHub {topic} published at {sha}")

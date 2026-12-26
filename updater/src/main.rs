@@ -18,7 +18,7 @@ const LICENSES: &str = concat!(
     include_str!("../../THIRD_PARTY_NOTICES.txt")
 );
 
-const HELP: &str = "InsFix [install|update|verify|repair|rollback|uninstall] [--game DIR] [--bundle DIR]\nInsFix --licenses\nPlace InsFix.exe beside insurgency.exe. With no options, install or update from GitHub.";
+const HELP: &str = "InsFix [install|update|verify|repair|rollback|uninstall] [--game DIR] [--bundle DIR]\nInsFix track [release|prerelease] [--game DIR]\nInsFix recover [--game DIR]\nInsFix --licenses\nPlace InsFix.exe beside insurgency.exe. With no options, install or update from GitHub.";
 
 fn run() -> Result<String> {
     let mut args = env::args_os().skip(1);
@@ -29,18 +29,25 @@ fn run() -> Result<String> {
         "--handoff" => return windows::resume(args),
         "--licenses" => return Ok(LICENSES.to_owned()),
         "-h" | "--help" => return Ok(HELP.to_owned()),
-        "install" | "update" | "verify" | "repair" | "rollback" | "uninstall" => {}
+        "install" | "update" | "verify" | "repair" | "rollback" | "uninstall" | "track"
+        | "recover" => {}
         _ => bail!(HELP),
     }
     let mut game = env::current_exe()?
         .parent()
         .context("missing game directory")?
         .to_owned();
+    let mut selection = None;
     let mut dir = None;
     let mut request = false;
     let mut pid = None;
     while let Some(flag) = args.next() {
         match flag.to_str() {
+            Some(value @ ("release" | "prerelease"))
+                if action == "track" && selection.is_none() =>
+            {
+                selection = Some(value == "prerelease");
+            }
             Some("--game") => game = PathBuf::from(args.next().context(HELP)?),
             Some("--bundle") => dir = Some(PathBuf::from(args.next().context(HELP)?)),
             Some("--request") => request = true,
@@ -66,16 +73,50 @@ fn run() -> Result<String> {
     );
     #[cfg(windows)]
     {
-        if env::args_os().len() == 1 && !windows::confirm() {
-            return Ok(String::new());
-        }
         windows::wait_for_exit(pid)?;
     }
     #[cfg(not(windows))]
     ensure!(pid.is_none(), "--wait requires the Windows build");
     let install = install::Game::open(&game)?;
+    if action == "track" {
+        if let Some(preview) = selection {
+            install.set_track(preview)?;
+        }
+        let installed = install.installed()?.map_or_else(
+            || "none".to_owned(),
+            |e| {
+                format!(
+                    "{} build {} ({})",
+                    if e.manifest.preview() {
+                        "prerelease"
+                    } else {
+                        "release"
+                    },
+                    e.manifest.version,
+                    e.manifest.label
+                )
+            },
+        );
+        return Ok(format!(
+            "Selected {}. Installed {installed}.",
+            if install.previews() {
+                "prerelease"
+            } else {
+                "release"
+            }
+        ));
+    }
+    let recovery = action == "recover";
+    if !online && !recovery {
+        return install.run(action, None, None);
+    }
+    let enabled = !recovery && install.previews();
+    #[cfg(windows)]
+    if env::args_os().len() == 1 && !windows::confirm(enabled) {
+        return Ok(String::new());
+    }
     let scratch = install.scratch()?;
-    let release = if online {
+    let offer = {
         let source = if request {
             Source::Request(&game)
         } else if let Some(dir) = &dir {
@@ -83,24 +124,38 @@ fn run() -> Result<String> {
         } else {
             Source::Github
         };
-        Some(Envelope::download(source, &scratch.path().join("release"))?)
-    } else {
-        None
+        let previous = install.installed()?;
+        let Some(next) = Envelope::download(
+            source,
+            &scratch.path().join("release"),
+            enabled,
+            previous.as_ref().map(|e| &e.manifest),
+        )?
+        else {
+            let old = previous.context("missing installed release")?;
+            let message = format!(
+                "Installed build {} ({}) is ahead of the selected feed. No downgrade applied.",
+                old.manifest.version, old.manifest.label
+            );
+            #[cfg(windows)]
+            if env::args_os().len() == 1 {
+                windows::inform(&message);
+            }
+            return Ok(message);
+        };
+        next
     };
+    // Stable-only recovery stops at the first bridge, like an explicit bundle.
+    let single = dir.is_some() || recovery;
     #[cfg(windows)]
-    windows::wait_for_exit(None)?;
-    #[cfg(windows)]
-    if let Some(next) = &release
-        && windows::upgrade(&install, next, scratch.path(), request, dir.is_some())?
     {
-        // The signed successor owns this directory until it finishes.
-        let _ = scratch.keep();
-        return Ok(String::new());
+        windows::wait_for_exit(None)?;
+        if windows::upgrade(&install, &offer, scratch.path(), request, single)? {
+            let _ = scratch.keep();
+            return Ok(String::new());
+        }
     }
-    let Some(offer) = release else {
-        return install.run(action, None, None);
-    };
-    apply_offer(&install, &game, &offer, None, request, dir.is_some())
+    apply_offer(&install, &game, &offer, None, request, single)
 }
 
 fn apply_offer(
@@ -133,7 +188,7 @@ fn apply_offer(
 
 fn continue_update(install: &install::Game, offer: &Envelope) -> Result<String> {
     let scratch = install.scratch()?;
-    let Some(next) = offer.successor(&scratch.path().join("release"))? else {
+    let Some(next) = offer.successor(&scratch.path().join("release"), install.previews())? else {
         return Ok("Transition release is current.".into());
     };
     #[cfg(windows)]

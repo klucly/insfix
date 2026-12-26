@@ -57,15 +57,16 @@ def check(root, signers, pristine, expected):
     (game / "InsFix.exe").write_bytes(older)
     originals = {n: (pristine / n).read_bytes() for n in publish.DLLS}
 
-    def signed_package(number, files, helper):
+    def signed_package(number, files, helper, preview=False):
         package = publish.archive(files, originals, helper)
-        msg = common.canonical_manifest(number, label, len(package), hashlib.sha256(package).hexdigest(),
-                                        common.github_zip_url(number))
+        msg = common.canonical_manifest(number, label + "-pre.1" if preview else label, len(package),
+                                        hashlib.sha256(package).hexdigest(), common.github_zip_url(number),
+                                        generation=0 if preview else None)
         sig = common.sign_assertion_software(msg, signers[0]["seed"], signers[0]["cred"])
         return msg, sig, package
 
     def request(number, files, helper):
-        msg, sig, package = signed_package(number, files, helper)
+        msg, sig, package = signed_package(number, files, helper, preview=number == version)
         for tail, data in [("json", msg), ("json.insig", sig), ("zip", package)]:
             (game / "insurgency" / f"insfix-request.{tail}").write_bytes(data)
 
@@ -82,6 +83,7 @@ def check(root, signers, pristine, expected):
     request(version - 1, {**expected, publish.HOME: b"!"}, older)
     wine("InsFix.exe", "update", "--request")
     before = receipt.read_bytes()
+    wine("InsFix.exe", "track", "prerelease")
     request(version, expected, successor)
     wine("insurgency.exe")
     if (game / "InsFix.exe").read_bytes() != successor:
@@ -95,6 +97,7 @@ def check(root, signers, pristine, expected):
         if (game / name).read_bytes() != expected[name]:
             raise SystemExit(f"Wine handoff failed for {name}")
     wine("InsFix.exe", "verify")
+    wine("InsFix.exe", "track", "release")
     after = receipt.read_bytes()
     if before == after or list((game / "insurgency").glob("insfix-request.*")):
         raise SystemExit("Windows handoff did not commit the new receipt and consume the request")

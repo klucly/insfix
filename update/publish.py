@@ -197,16 +197,18 @@ def documents(targets, version, label, blob, news):
     check_archive(blob)
     if not 0 < version <= 0xffffffff or not label.isascii():
         raise SystemExit("version or label outside client format")
-    if common.canonical_news(json.loads(news)["posts"]) != news:
+    preview = targets == ["prerelease"]
+    if not preview and common.canonical_news(json.loads(news)["posts"]) != news:
         raise SystemExit("noncanonical news")
-    result = {"news.json": news}
+    result = {} if preview else {"news.json": news}
     urls = {"dev": f"{common.DEV_BASE}/{version}.zip", "github": common.github_zip_url(version)}
     for target in targets:
-        url = urls[target]
+        url = urls["github" if preview else target]
         if len(url) >= 180:
             raise SystemExit("update URL too long")
         result[f"{target}/manifest.json"] = common.canonical_manifest(
-            version, label, len(blob), hashlib.sha256(blob).hexdigest(), url)
+            version, label, len(blob), hashlib.sha256(blob).hexdigest(), url,
+            generation=common.channel(common.key_history()) if preview else None)
     return result
 
 
@@ -241,7 +243,10 @@ def assets(target, version, blob, docs, signatures, keys):
     result = {f"{version}.zip": blob, "InsFix.exe": check_archive(blob)}
     with zipfile.ZipFile(io.BytesIO(blob)) as package:
         result[notices.NAME] = package.read(notices.NAME)
-    for path in ("news.json", f"{target}/manifest.json"):
+    paths = [f"{target}/manifest.json"]
+    if target != "prerelease":
+        paths.append("news.json")
+    for path in paths:
         verify_document(path, docs[path], signatures[path], keys)
         name = Path(path).name
         result[name] = docs[path]

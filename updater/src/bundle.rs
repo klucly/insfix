@@ -35,9 +35,9 @@ pub fn read(path: &Path, limit: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn fetch(url: &str, limit: u64) -> Result<impl Read> {
+fn fetch(url: &str, limit: u64, seconds: u64) -> Result<impl Read> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(900)))
+        .timeout_global(Some(Duration::from_secs(seconds)))
         .build()
         .into();
     let response = agent
@@ -52,9 +52,9 @@ fn fetch(url: &str, limit: u64) -> Result<impl Read> {
         .reader())
 }
 
-fn document(url: &str, limit: u64) -> Result<Vec<u8>> {
+fn document(url: &str, limit: u64, seconds: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    fetch(url, limit)?.read_to_end(&mut bytes)?;
+    fetch(url, limit, seconds)?.read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -66,6 +66,54 @@ pub struct Manifest {
     size: u32,
     pub sha256: String,
     url: String,
+    #[serde(default, deserialize_with = "present")]
+    track: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    generation: Option<u32>,
+}
+
+// Missing fields identify legacy releases. Explicit nulls are invalid.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl Manifest {
+    pub fn preview(&self) -> bool {
+        self.track.is_some()
+    }
+
+    fn validate_track(&self, purpose: Purpose) -> Result<()> {
+        match (self.track.as_deref(), self.generation) {
+            (None, None) => Ok(()),
+            (Some("prerelease"), Some(g)) => {
+                ensure!(
+                    self.version > g && Source::Github.allows_download(self.version, &self.url),
+                    "invalid prerelease generation or URL"
+                );
+                if let Purpose::Offer = purpose {
+                    ensure!(
+                        g == env!("INSFIX_CHANNEL").parse::<u32>()?,
+                        "wrong prerelease generation"
+                    );
+                }
+                Ok(())
+            }
+            _ => anyhow::bail!("invalid release track"),
+        }
+    }
+
+    pub fn consistent_with(&self, other: &Self) -> Result<()> {
+        ensure!(
+            self.version != other.version
+                || (self.sha256 == other.sha256
+                    && self.track == other.track
+                    && self.generation == other.generation),
+            "conflicting release version"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -125,6 +173,7 @@ fn verify(msg: &[u8], assertion: &[u8], purpose: Purpose) -> Result<Manifest> {
         m.version > 0 && m.size != 0 && (1..=48).contains(&m.label.len()),
         "invalid release"
     );
+    m.validate_track(purpose)?;
     Ok(m)
 }
 
@@ -169,60 +218,126 @@ pub fn hash(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+struct Offer {
+    msg: Vec<u8>,
+    sig: Vec<u8>,
+    manifest: Manifest,
+}
+
+impl Offer {
+    fn remote(url: &str, source: &Source, preview: bool) -> Result<Self> {
+        let seconds = if preview { 5 } else { 30 };
+        let msg = document(url, 4096, seconds)?;
+        let sig = document(&format!("{url}.insig"), 153, seconds)?;
+        let manifest = verify(&msg, &sig, Purpose::Offer)?;
+        ensure!(
+            manifest.preview() == preview
+                && source.allows_download(manifest.version, &manifest.url),
+            "unexpected update feed or download URL"
+        );
+        Ok(Self { msg, sig, manifest })
+    }
+
+    fn choose(
+        self,
+        enabled: bool,
+        mut fetch_preview: impl FnMut() -> Result<Self>,
+    ) -> Result<Self> {
+        if enabled {
+            match fetch_preview().or_else(|_| fetch_preview()) {
+                Ok(other) => {
+                    self.manifest.consistent_with(&other.manifest)?;
+                    if other.manifest.version > self.manifest.version {
+                        return Ok(other);
+                    }
+                }
+                Err(e) => eprintln!("Prerelease feed unavailable, using release: {e:#}"),
+            }
+        }
+        Ok(self)
+    }
+
+    fn github(enabled: bool) -> Result<Self> {
+        let stable = Self::remote(URL, &Source::Github, false)?;
+        stable.choose(enabled, || {
+            Self::remote(env!("INSFIX_PREVIEW"), &Source::Github, true)
+        })
+    }
+}
+
 impl Envelope {
-    // Follow a bridge using only the original signed source. Recheck the
-    // destination with the successor's own key set before another download.
-    pub fn successor(&self, path: &Path) -> Result<Option<Self>> {
+    pub fn successor(&self, path: &Path, enabled: bool) -> Result<Option<Self>> {
         let old = &self.manifest;
-        let (source, url) = if old.url.starts_with("http://") {
+        let (source, offer) = if old.url.starts_with("http://") {
             let base = old
                 .url
                 .strip_suffix(&format!("/{}.zip", old.version))
                 .context("invalid transition package URL")?;
-            (
-                Source::Lan(base),
-                format!("{base}/g{}-manifest.json", env!("INSFIX_CHANNEL")),
-            )
+            let url = format!("{base}/g{}-manifest.json", env!("INSFIX_CHANNEL"));
+            let source = Source::Lan(base);
+            let next = Offer::remote(&url, &source, false)?;
+            (source, next)
         } else {
             ensure!(
                 Source::Github.allows_download(old.version, &old.url),
                 "unknown transition source"
             );
-            (Source::Github, URL.to_owned())
+            (Source::Github, Offer::github(enabled)?)
         };
-        let msg = document(&url, 4096)?;
-        let sig = document(&format!("{url}.insig"), 153)?;
-        let new = verify(&msg, &sig, Purpose::Offer)?;
-        ensure!(new.version >= old.version, "transition offered a downgrade");
         ensure!(
-            source.allows_download(new.version, &new.url),
-            "transition changed download source"
+            offer.manifest.version >= old.version,
+            "transition offered a downgrade"
         );
-        if new.version == old.version {
-            ensure!(new.sha256 == old.sha256, "conflicting transition version");
+        old.consistent_with(&offer.manifest)?;
+        if offer.manifest.version == old.version {
             return Ok(None);
         }
-        Self::download_verified(source, path, &msg, &sig, new).map(Some)
+        Self::download_verified(source, path, &offer.msg, &offer.sig, offer.manifest).map(Some)
     }
 
-    pub fn download(source: Source, path: &Path) -> Result<Self> {
-        let (msg, sig) = match source {
+    // None is an online no-op when the installed build is ahead of the feed.
+    pub fn download(
+        source: Source,
+        path: &Path,
+        enabled: bool,
+        prior: Option<&Manifest>,
+    ) -> Result<Option<Self>> {
+        let offer = match source {
             Source::Lan(_) => anyhow::bail!("LAN downloads require a signed game request"),
-            Source::Github => (
-                document(URL, 4096)?,
-                document(&format!("{URL}.insig"), 153)?,
-            ),
-            Source::Directory(dir) => (
-                read(&dir.join("manifest.json"), 4096)?,
-                read(&dir.join("manifest.json.insig"), 153)?,
-            ),
-            Source::Request(dir) => (
-                read(&dir.join(REQUEST[0]), 4096)?,
-                read(&dir.join(REQUEST[1]), 153)?,
-            ),
+            Source::Github => Offer::github(enabled)?,
+            Source::Directory(dir) | Source::Request(dir) => {
+                let (a, b) = if matches!(source, Source::Directory(_)) {
+                    ("manifest.json", "manifest.json.insig")
+                } else {
+                    (REQUEST[0], REQUEST[1])
+                };
+                let msg = read(&dir.join(a), 4096)?;
+                let sig = read(&dir.join(b), 153)?;
+                let manifest = verify(&msg, &sig, Purpose::Offer)?;
+                ensure!(
+                    !manifest.preview() || enabled,
+                    "prerelease requires explicit opt-in"
+                );
+                if matches!(source, Source::Request(_)) {
+                    ensure!(
+                        source.allows_download(manifest.version, &manifest.url),
+                        "unexpected signed download URL"
+                    );
+                }
+                Offer { msg, sig, manifest }
+            }
         };
-        let manifest = verify(&msg, &sig, Purpose::Offer)?;
-        Self::download_verified(source, path, &msg, &sig, manifest)
+        if let Some(old) = prior {
+            old.consistent_with(&offer.manifest)?;
+            if matches!(source, Source::Github) && old.version > offer.manifest.version {
+                return Ok(None);
+            }
+            ensure!(
+                old.version <= offer.manifest.version,
+                "refusing a downgrade"
+            );
+        }
+        Self::download_verified(source, path, &offer.msg, &offer.sig, offer.manifest).map(Some)
     }
 
     fn download_verified(
@@ -253,7 +368,7 @@ impl Envelope {
                 source.allows_download(manifest.version, &manifest.url),
                 "unexpected signed download URL"
             );
-            io::copy(&mut fetch(&manifest.url, size + 1)?, &mut out)?
+            io::copy(&mut fetch(&manifest.url, size + 1, 900)?, &mut out)?
         };
         ensure!(length == size, "release length mismatch");
         out.sync_all()?;
@@ -410,6 +525,79 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn offer(version: u32, preview: bool) -> Offer {
+        Offer {
+            msg: vec![],
+            sig: vec![],
+            manifest: Manifest {
+                version,
+                label: "test".to_owned(),
+                size: 1,
+                sha256: "test".to_owned(),
+                url: format!("{RELEASES}/download/v{version}/{version}.zip"),
+                track: preview.then(|| "prerelease".to_owned()),
+                generation: preview.then(|| env!("INSFIX_CHANNEL").parse().unwrap()),
+            },
+        }
+    }
+
+    #[test]
+    fn highest_eligible_build_and_failure_policy() {
+        let stable = || offer(50, false);
+        assert!(
+            !stable()
+                .choose(false, || panic!("contacted preview feed"))
+                .unwrap()
+                .manifest
+                .preview()
+        );
+        assert!(
+            stable()
+                .choose(true, || Ok(offer(51, true)))
+                .unwrap()
+                .manifest
+                .preview()
+        );
+        assert!(
+            !stable()
+                .choose(true, || Ok(offer(49, true)))
+                .unwrap()
+                .manifest
+                .preview()
+        );
+        assert!(stable().choose(true, || Ok(offer(50, true))).is_err());
+        let mut attempts = 0;
+        let fallback = stable()
+            .choose(true, || {
+                attempts += 1;
+                anyhow::bail!("missing or mismatched feed")
+            })
+            .unwrap();
+        assert_eq!(attempts, 2);
+        assert!(!fallback.manifest.preview());
+    }
+
+    #[test]
+    fn signed_track_requires_both_fields_and_matching_generation() {
+        let g: u32 = env!("INSFIX_CHANNEL").parse().unwrap();
+        let mut m = offer(g + 2, true).manifest;
+        m.validate_track(Purpose::Offer).unwrap();
+        m.generation = Some(g + 1);
+        assert!(m.validate_track(Purpose::Offer).is_err());
+        m.validate_track(Purpose::Receipt).unwrap();
+        m.generation = None;
+        assert!(m.validate_track(Purpose::Offer).is_err());
+        for fields in [
+            r#""track":null"#,
+            r#""generation":null"#,
+            r#""track":"prerelease","track":"release""#,
+        ] {
+            let json =
+                format!(r#"{{"version":1,"label":"x","size":1,"sha256":"x","url":"x",{fields}}}"#);
+            assert!(serde_json::from_str::<Manifest>(&json).is_err());
+        }
+    }
 
     #[test]
     fn downloads_follow_the_signed_version() {

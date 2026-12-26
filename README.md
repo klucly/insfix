@@ -42,6 +42,20 @@ The package contains patches for four DLLs and seven menu and playlist files. Ea
 | `insurgency/custom/menu_stats/resource/ui/gameui/lobby.res` | Profile layout |
 | `insurgency/custom/insfix/resource/ui/gameui/` | `basemodpanel.res`, `gamesettings.res` and `options.res`. The client also repairs these at startup. |
 
+## Optional experimental builds
+
+This requires an installer that lists `track` in `.\InsFix.exe --help`. Build 48 and earlier do not support it. Close the game and run the following from PowerShell beside `insurgency.exe`.
+
+| Command | Effect |
+| --- | --- |
+| `.\InsFix.exe track` | Show your selection and the installed build. |
+| `.\InsFix.exe track prerelease` | Opt this installation into experimental builds. |
+| `.\InsFix.exe update` | Install the newest eligible signed build, including newer stable fixes. |
+| `.\InsFix.exe track release` | Return to stable updates. This is the default. |
+| `.\InsFix.exe recover` | Check only the stable feed once, without changing your selection. |
+
+Changing the selection does not install or downgrade anything. Double-clicking the helper follows the saved selection. In-game Update still checks the usual LAN and stable sources. Use the standalone helper for experimental builds. If your experimental build is newer than stable, wait for a higher stable build or use rollback if the previous snapshot is suitable. Keep the updated helper in place. Older installers cannot read prerelease receipts.
+
 ## Verify, repair or remove InsFix
 
 Close the game and run these commands from the game folder in PowerShell. They work offline.

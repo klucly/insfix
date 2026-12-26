@@ -18,9 +18,20 @@ fn dialog(message: &str, flags: u32) -> i32 {
         )
     }
 }
-pub fn confirm() -> bool {
+pub fn inform(message: &str) {
+    dialog(message, MB_OK | MB_ICONINFORMATION);
+}
+
+pub fn confirm(preview: bool) -> bool {
+    let track = if preview {
+        "release or experimental prerelease"
+    } else {
+        "release"
+    };
     dialog(
-        "Download the latest signed InsFix release from GitHub and apply it to this game? Originals will be saved in .insfix. Close Insurgency first.",
+        &format!(
+            "Download the latest signed InsFix {track} from GitHub and apply it to this game? Originals will be saved in .insfix. Close Insurgency first."
+        ),
         MB_OKCANCEL | MB_ICONQUESTION,
     ) == IDOK
 }
@@ -97,6 +108,10 @@ pub fn upgrade(
     request: bool,
     offline: bool,
 ) -> Result<bool> {
+    game.authorize(offer)?;
+    if offer.manifest.preview() {
+        game.require_root_helper()?;
+    }
     // A rollback or an older offline bundle must never downgrade the helper.
     if offer.manifest.version <= build_version()
         || game
@@ -170,6 +185,7 @@ pub fn resume(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Stri
     }
     let _finished = Finished(stage);
     let offer = Envelope::open(&file)?;
+    game.authorize(&offer)?;
     ensure!(
         offer.manifest.version == build_version()
             && game
