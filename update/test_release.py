@@ -518,6 +518,8 @@ class ReleaseTest(unittest.TestCase):
                 assets.append(dict(name="52.zip", state="uploaded", size=len(body),
                                    digest="sha256:" + hashlib.sha256(body).hexdigest()))
                 return {}
+            if method == "GET" and path.endswith("/releases/2"):
+                return release
             self.assertFalse(published)
             self.assertEqual(payload, {"draft": False, "prerelease": False, "make_latest": "true"})
             published = True
@@ -1305,6 +1307,48 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(unrelated.read_bytes(), b"settings")
 
     @patch.dict(os.environ, GH_TOKEN="dummy")
+    def test_github_publication_drift(self):
+        info = dict(version=49, label="Stable", changes="line\nnext", commit="a" * 40)
+        expected = dict(id=3, draft=True, tag_name="v49", target_commitish=info["commit"],
+                        name=info["label"], body="line\r\nnext", prerelease=False)
+        asset = dict(name="49.zip", state="uploaded", size=len(self.blob),
+                     digest="sha256:" + hashlib.sha256(self.blob).hexdigest())
+
+        def api(method, url, token, payload=None, **kwargs):
+            nonlocal published
+            path = urlsplit(url).path
+            if "/matching-refs/" in path:
+                return []
+            if path.endswith("/git/ref/heads/dev"):
+                return {"object": {"sha": info["commit"]}}
+            if path.endswith("/releases"):
+                return [expected.copy()]
+            if path.endswith("/assets"):
+                return [] if published and fault == "assets" else [asset]
+            if path.endswith("/git/ref/tags/v49"):
+                return {"object": {"type": "commit", "sha": "b" * 40 if fault == "ref" else info["commit"]}}
+            if path.endswith("/releases/latest"):
+                return dict(expected, draft=False, id=7 if fault == "latest" else 3)
+            self.assertTrue(path.endswith("/releases/3"))
+            if method == "PATCH":
+                self.assertEqual(payload, {"draft": False, "prerelease": False, "make_latest": "true"})
+                published = True
+                return dict(expected, draft=False)
+            item = dict(expected, draft=not published)
+            if not published and fault in expected:
+                item[fault] = False if fault == "draft" else True if fault == "prerelease" else "changed"
+            if published and fault == "public":
+                item["body"] = "edited after publication"
+            return item
+
+        for fault in [*expected, "public", "ref", "latest", "assets"]:
+            with self.subTest(fault=fault):
+                published = False
+                with self.assertRaises(SystemExit):
+                    pipeline.upload_github(info, {"49.zip": self.blob}, api)
+                self.assertEqual(published, fault not in expected)
+
+    @patch.dict(os.environ, GH_TOKEN="dummy")
     def test_github_resume(self):
         state = {}
         assets = []
@@ -1317,6 +1361,10 @@ class ReleaseTest(unittest.TestCase):
             path = urlsplit(url).path
             if path.endswith("/git/ref/heads/dev"):
                 return {"object": {"sha": remote}}
+            if path.endswith("/git/ref/tags/v10"):
+                return {"object": {"type": "commit", "sha": info["commit"]}}
+            if method == "GET" and path.endswith(("/releases/7", "/releases/latest")):
+                return state
             if "matching-refs" in path:
                 return []
             if path.endswith("/releases"):

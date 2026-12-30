@@ -157,6 +157,8 @@ Fetch the release tags and synchronize signing history before allocating a numbe
 
 GitHub promotions, including news-only changes, acquire a shared lock on the `insfix-publication` branch. Allow the publisher to create that branch and advance it by fast-forward. Keep it separate from code and feeds. Competing writers must run the updated publisher. The lock covers public writes. It does not coordinate offline signing, old scripts or manual GitHub edits.
 
+Avoid editing a draft during promotion. The publisher checks assets and rereads the draft by ID immediately before publication. It compares the tag, target commit, title, notes and prerelease flag with the prepared bundle. After publication and on retries, it checks the public release, tag commit, asset digests and Latest before continuing to other feeds. These are separate API operations. If a final check fails, the release may already be visible. Inspect the public state before retrying. Never move a published tag.
+
 On an interrupted publish, inspect the branch head and pending bundle. A busy lock has no timeout. **Confirm that every publisher has stopped** before running `python3 update/pipeline.py unlock-publication BUSY_COMMIT_SHA` with the exact current busy commit. A stale SHA is rejected. Inspect drafts, tags, Latest and feed state before retrying the same bundle. A failed response can follow a successful write.
 
 Public news updates also check that remote history matches the starting history or the exact intended result. For explicit edits, start from the committed public history and leave edits uncommitted until promotion. If the history differs, reconcile it first.
@@ -259,4 +261,12 @@ For a local build comparison run `python3 -B update/check_builds.py --models /pa
 
 The release suite replays the on-disk state before receipt replacement and between the two renames of each backup directory. It checks recovery of the signed release and the prior rollback point.
 
-Add `--wine` to test the Windows launch adapter in a disposable headless Wine prefix. The test installs a signed baseline first. A temporary stand-in game process starts the helper, stays open briefly, then exits. The test checks helper and receipt replacement, rollback in both directions, verification, repair and removal. It uses no live Steam installation or hardware key.
+Add `--wine` to test the Windows launch adapter in a disposable headless Wine prefix. This builds all helper versions from the current sources. A temporary stand-in game process starts the helper, stays open briefly, then exits. The test checks helper and receipt replacement, rollback in both directions, verification, repair and removal. It uses no live Steam installation or hardware key.
+
+Before shipping a higher stable build in generation zero, include the previous public stable tag in the rehearsal. For the first track-aware release run the following command after updating the candidate version and generated header.
+
+```sh
+python3 -B update/check_builds.py --models /path/to/model-corpus --from-stable v48
+```
+
+This includes the `--wine` tests. Use a trusted local tag because the test builds and executes its source code. It exports the tag to a temporary directory, compares the rebuilt DLLs with the tagged ledger, and compiles its 32-bit reader and Windows installer with disposable keys. The reader queues the candidate from a local fixture. The old helper installs it, then the test checks every managed file, the receipt and the promoted helper. It rolls back to the tagged game files and verifies them with the newer helper. This rehearsal does not launch the game or exercise a key transition.

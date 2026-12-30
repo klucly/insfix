@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
 """
 
 
-def check(root, signers, pristine, expected):
+def check(root, signers, pristine, expected, *, previous=None, models=None):
     game = root / "test game"
     client_check.stock(game, pristine)
     version, label = common.read_version()
@@ -110,9 +110,14 @@ def check(root, signers, pristine, expected):
     for name in ("DISPLAY", "WAYLAND_DISPLAY"):
         env.pop(name, None)
 
-    def wine(*args):
-        subprocess.run(["wine", *args], check=True, timeout=120, cwd=game, env=env)
-        subprocess.run(["wineserver", "-w"], check=True, timeout=60, cwd=game, env=env)
+    def wine(*args, cwd=game):
+        subprocess.run(["wine", *args], check=True, timeout=120, cwd=cwd, env=env)
+        subprocess.run(["wineserver", "-w"], check=True, timeout=60, cwd=cwd, env=env)
+
+    if previous:
+        import check_previous
+        check_previous.upgrade(previous, pristine, models, expected, successor,
+                               signed_package(version, expected, successor), wine)
 
     # A fresh install alone cannot detect a locked receipt on replacement.
     receipt = game / ".insfix/installed"

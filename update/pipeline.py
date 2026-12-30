@@ -205,15 +205,23 @@ def upload_github(info, files, api=_api):
     expected = dict(tag_name=tag, target_commitish=sha, name=info["label"],
                     body=info["changes"], prerelease=preview)
     release = matches[0] if matches else call("POST", "/releases", payload=dict(expected, draft=True))
-    for key, value in expected.items():
-        actual = release[key]
-        if key == "body":
-            actual = actual.replace("\r\n", "\n")
-        if actual != value:
-            raise SystemExit(f"conflicting {tag} release field {key}")
-    path = f"/releases/{release['id']}"
+    release_id = release["id"]
+    path = f"/releases/{release_id}"
 
-    def checked_assets():
+    def check_release(item, draft):
+        if item["id"] != release_id or item["draft"] is not draft:
+            raise SystemExit(f"unexpected {tag} release ID or draft state")
+        for key, value in expected.items():
+            actual = item.get(key)
+            if key == "body" and isinstance(actual, str):
+                actual = actual.replace("\r\n", "\n")
+            if actual != value:
+                raise SystemExit(f"conflicting {tag} release field {key}")
+
+    draft = not matches or release["draft"]
+    check_release(release, draft)
+
+    def checked_assets(*, clean_starters=False):
         found = set()
         page = 1
         assets = []
@@ -228,7 +236,7 @@ def upload_github(info, files, api=_api):
             if name not in files or name in found:
                 raise SystemExit(f"unexpected release asset {name}")
             data = files[name]
-            if (asset["state"] == "starter" and release["draft"] and asset["size"] == 0):
+            if clean_starters and asset["state"] == "starter" and asset["size"] == 0:
                 call("DELETE", f"/releases/assets/{asset['id']}")
                 continue
             if (asset["state"] != "uploaded" or asset["size"] != len(data)
@@ -237,44 +245,47 @@ def upload_github(info, files, api=_api):
             found.add(name)
         return found
 
-    existing = checked_assets()
+    existing = checked_assets(clean_starters=draft)
     for name, data in files.items():
         if name in existing:
             continue
-        if not release["draft"]:
+        if not draft:
             raise SystemExit("incomplete public release, refusing to mutate it")
         url = f"https://uploads.github.com/repos/{repo}{path}/assets?"
         api("POST", url + urllib.parse.urlencode({"name": name}), token,
             body=data, content_type="application/octet-stream")
-    if checked_assets() != set(files):
-        raise SystemExit("draft incomplete")
-    if release["draft"]:
+    if draft:
         current = remote_state()
-        if (len(current) != 1 or current[0]["id"] != release["id"] or not current[0]["draft"]
-                or current[0]["prerelease"] != preview):
+        if len(current) != 1:
             raise SystemExit("GitHub draft changed during upload")
+        check_release(current[0], True)
         if preview and prerelease.stable(call, info["version"]) != before:
             raise SystemExit("stable Latest changed during upload")
         if info.get("hotfix") and hotfix.check_remote(info, call) != before:
             raise SystemExit("stable Latest changed during upload")
         check_branch_head()
-        flags = {"draft": False, "prerelease": preview}
-        if info.get("hotfix"):
-            flags["make_latest"] = "true"
-        if preview:
-            flags["make_latest"] = "false"
-        result = call("PATCH", path, payload=flags)
-        if result["draft"]:
-            raise SystemExit("GitHub draft still unpublished")
+        if checked_assets() != set(files):
+            raise SystemExit("draft incomplete")
+        # Re-read by ID immediately before publication, after all other preflight calls.
+        check_release(call("GET", path), True)
+        flags = {"draft": False, "prerelease": preview, "make_latest": "false" if preview else "true"}
+        check_release(call("PATCH", path, payload=flags), False)
+    # Also verify resumed publications before advancing news, LAN or the preview feed.
+    check_release(call("GET", path), False)
+    ref = call("GET", "/git/ref/tags/" + tag)["object"]
+    if ref["type"] != "commit" or ref["sha"] != sha:
+        raise SystemExit(f"published tag {tag} does not point to the reviewed commit")
+    if checked_assets() != set(files):
+        raise SystemExit(f"incomplete published release {tag}")
     if preview:
-        published = call("GET", path)
-        if (published["draft"] or not published["prerelease"] or published["tag_name"] != tag
-                or call("GET", "/git/ref/tags/" + tag)["object"]["sha"] != sha
-                or prerelease.stable(call, info["version"]) != before):
-            raise SystemExit("cannot confirm prerelease or unchanged stable Latest")
+        if prerelease.stable(call, info["version"]) != before:
+            raise SystemExit("cannot confirm unchanged stable Latest")
         prerelease.confirm_public(f"{common.GITHUB_RELEASES}/download/{tag}", files)
-    if info.get("hotfix") and hotfix.check_remote(info, call)[1:] != (tag, sha):
-        raise SystemExit("hotfix not confirmed as Latest")
+    elif info.get("hotfix"):
+        if hotfix.check_remote(info, call) != (release_id, tag, sha):
+            raise SystemExit("hotfix not confirmed as Latest")
+    else:
+        check_release(call("GET", "/releases/latest"), False)
     print(f"GitHub release {tag} complete")
 
 

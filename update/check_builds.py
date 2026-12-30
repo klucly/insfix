@@ -43,7 +43,7 @@ def compare(first, second):
         raise SystemExit("generated headers, assets or ledgers differ")
 
 
-def check(pristine, models, root, wine=False):
+def check(pristine, models, root, wine=False, previous=None):
     full, repeat, client = root / "full", root / "repeat", root / "client"
     with ThreadPoolExecutor(max_workers=2) as workers:
         jobs = [workers.submit(build, path, pristine, corpus)
@@ -72,7 +72,7 @@ def check(pristine, models, root, wine=False):
     client_check.check_release(outputs, keys, version, pristine, verified)
     if wine:
         import check_windows
-        check_windows.check(root, signers, pristine, verified)
+        check_windows.check(root, signers, pristine, verified, previous=previous, models=models)
     print(f"Full builds and {len(archive)}-byte updates agree. All {len(publish.FILES)} installed files match.")
 
 
@@ -81,6 +81,12 @@ if __name__ == "__main__":
     parser.add_argument("--models", required=True, type=Path)
     parser.add_argument("--pristine", type=Path, default=INPUTS)
     parser.add_argument("--wine", action="store_true", help="also exercise the Win32 handoff headlessly")
+    parser.add_argument("--from-stable", metavar="TAG",
+                        help="also build a trusted local stable tag and rehearse its upgrade under Wine")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="insfix-compare-") as tmp:
-        check(args.pristine, args.models, Path(tmp), args.wine)
+        previous = None
+        if args.from_stable:
+            import check_previous
+            previous = check_previous.export(args.from_stable, Path(tmp))
+        check(args.pristine, args.models, Path(tmp), args.wine or bool(previous), previous)
