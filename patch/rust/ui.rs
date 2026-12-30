@@ -10,6 +10,8 @@ unsafe extern "C" fn rust_option_command(text: *const c_char) -> i32 {
         b"SpamOn" => 2,
         b"SpamToggle" => 3,
         b"BtnInsFix" => 4,
+        b"InsFixRelease" => 5,
+        b"InsFixPrerelease" => 6,
         _ => 0,
     }
 }

@@ -9,6 +9,8 @@
 #define UPD_LABEL "1.0.1"
 #define UPD_CHANNEL 0
 #define UPD_OFFER "/g0-manifest.json"
+#define UPD_PREVIEW "https://raw.githubusercontent.com/klucly/insfix/refs/heads/insfix-prerelease"
+#define UPD_DOWNLOAD "https://github.com/klucly/insfix/releases/download/v"
 #define UPD_GITHUB_MANIFEST "https://github.com/klucly/insfix/releases/latest/download/g0-manifest.json"
 #define UPD_GITHUB_SIG "https://github.com/klucly/insfix/releases/latest/download/g0-manifest.json.insig"
 #define UPD_GITHUB_NEWS "https://raw.githubusercontent.com/klucly/insfix/refs/heads/insfix-news/news.json"

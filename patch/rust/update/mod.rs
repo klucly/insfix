@@ -3,13 +3,14 @@
 mod files;
 mod host;
 mod package;
+mod recovery;
 pub(crate) mod spam;
 mod transport;
 
 use crate::buffer::{Writer, cstring};
 use core::ffi::{CStr, c_char};
 use host::Host;
-use package::Manifest;
+use package::{Feed, Manifest};
 
 unsafe extern "C" {
     fn upd_version() -> u32;
@@ -53,6 +54,7 @@ fn join<'a>(out: &'a mut [u8], mut base: &[u8], name: &[u8]) -> Option<&'a CStr>
 
 #[derive(Clone, Copy)]
 enum Failure {
+    MissingPreview,
     Offline,
     Rejected,
 }
@@ -62,42 +64,90 @@ fn try_source(
     scratch: &mut [u8],
     url: &CStr,
     sig: &CStr,
+    feed: Feed,
 ) -> Result<Manifest, Failure> {
     let (data, assertion) = scratch
         .split_at_mut_checked(4096)
         .ok_or(Failure::Rejected)?;
-    let msg = host.fetch(url, data).ok_or(Failure::Offline)?;
+    // Only an absent optional manifest can mean no prerelease. An absent
+    // signature for a manifest we received is still a failed check.
+    let msg = host
+        .fetch_status(url, data)
+        .map_err(|code| match (feed, code) {
+            (Feed::Preview, 404) => Failure::MissingPreview,
+            _ => Failure::Offline,
+        })?;
     let signature = host.fetch(sig, assertion).ok_or(Failure::Offline)?;
     if !verified(msg, signature) {
         return Err(Failure::Rejected);
     }
-    Manifest::parse(msg).ok_or(Failure::Rejected)
+    Manifest::parse(msg, feed).ok_or(Failure::Rejected)
+}
+
+enum Check {
+    Complete,
+    NoPreview,
+    Limited,
 }
 
 // A valid LAN offer always wins, including a version already installed.
 // Otherwise check the separately signed GitHub feed even without a release.
-fn load_manifest(host: &Host, scratch: &mut [u8], news: &mut News) -> Result<Manifest, Failure> {
+fn load_manifest(
+    host: &Host,
+    scratch: &mut [u8],
+    news: &mut News,
+    enabled: bool,
+) -> Result<(Manifest, Check), Failure> {
     let mut failure = Failure::Offline;
     let (mut address, mut a, mut b) = ([0; 180], [0; 220], [0; 220]);
     if let Some(base) = host.discover(&mut address)
         && let Some(url) = join(&mut a, base, embedded(5).to_bytes())
         && let Some(sig) = join(&mut b, base, embedded(6).to_bytes())
     {
-        match try_source(host, scratch, url, sig) {
+        match try_source(host, scratch, url, sig, Feed::Lan) {
             Ok(man) => {
                 let _ = join(&mut news.url, base, b"/news.json");
                 let _ = join(&mut news.sig, base, b"/news.json.insig");
-                return Ok(man);
+                return Ok((man, Check::Complete));
             }
             Err(reason) => failure = reason,
         }
     }
     let _ = join(&mut news.url, b"", embedded(3).to_bytes());
     let _ = join(&mut news.sig, b"", embedded(4).to_bytes());
-    try_source(host, scratch, embedded(1), embedded(2)).map_err(|e| match e {
-        Failure::Offline => failure,
-        _ => e,
-    })
+    let stable = try_source(host, scratch, embedded(1), embedded(2), Feed::Release).map_err(
+        |e| match e {
+            Failure::Offline => failure,
+            _ => e,
+        },
+    )?;
+    // Preserve both signed stable documents while trying the optional feed.
+    if !enabled {
+        return Ok((stable, Check::Complete));
+    }
+    let Some(mut other) = host.allocate(scratch.len()) else {
+        return Ok((stable, Check::Limited));
+    };
+    let mut fallback = Check::NoPreview;
+    for _ in 0..2 {
+        match try_source(host, other.bytes(), embedded(7), embedded(8), Feed::Preview) {
+            Ok(preview) => {
+                if preview.version == stable.version {
+                    return Err(Failure::Rejected);
+                }
+                if preview.version > stable.version {
+                    for (dest, src) in scratch.iter_mut().zip(other.bytes()) {
+                        *dest = *src;
+                    }
+                    return Ok((preview, Check::Complete));
+                }
+                return Ok((stable, Check::Complete));
+            }
+            Err(Failure::MissingPreview) => (),
+            Err(_) => fallback = Check::Limited,
+        }
+    }
+    Ok((stable, fallback))
 }
 
 fn store_news(host: &Host, path: &[u8], bytes: &[u8]) -> Option<()> {
@@ -202,6 +252,14 @@ fn status(host: &Host, state: &[u8], label: Option<&[u8]>) -> Option<()> {
     w.extend(label.unwrap_or_else(|| embedded(0).to_bytes()))?;
     w.extend(b"\";\nwindow.UPDATE_STATE=\"")?;
     w.extend(state)?;
+    w.extend(b"\";\nwindow.UPDATE_TRACK=\"")?;
+    w.extend(if host.previews() {
+        b"Prerelease"
+    } else {
+        b"Release"
+    })?;
+    w.extend(b"\";\nwindow.INSTALLED_LABEL=\"")?;
+    w.extend(embedded(0).to_bytes())?;
     w.extend(b"\";\n")?;
     host.write(STATUS, w.written()?)
 }
@@ -215,6 +273,11 @@ extern "C" fn rust_upd_run(
     let Some(host) = host.filter(|h| h.ready()) else {
         return -1;
     };
+    let revision = host.start_revision(full != 0);
+    if revision != host.revision() {
+        let _ = status(host, b"idle", None);
+        return 0;
+    }
     if full != 0 {
         let _ = status(host, b"busy", None);
     }
@@ -226,13 +289,18 @@ extern "C" fn rust_upd_run(
         url: [0; 220],
         sig: [0; 220],
     };
-    let result = load_manifest(host, buf.bytes(), &mut source);
+    let enabled = host.previews();
+    let result = load_manifest(host, buf.bytes(), &mut source, enabled);
+    if revision != host.revision() || enabled != host.previews() {
+        let _ = status(host, b"idle", None);
+        return 0;
+    }
     if let Some(pending) = pending {
         pending.write(source);
     }
-    let man = match result {
+    let (man, check) = match result {
         Ok(man) => man,
-        Err(Failure::Offline) => {
+        Err(Failure::Offline | Failure::MissingPreview) => {
             let _ = status(host, b"down", None);
             return 0;
         }
@@ -242,7 +310,12 @@ extern "C" fn rust_upd_run(
         }
     };
     if man.version <= unsafe { upd_version() } {
-        let _ = status(host, b"same", None);
+        // A table of three string pointers would need absolute relocations.
+        let _ = match check {
+            Check::Complete => status(host, b"same", None),
+            Check::NoPreview => status(host, b"no_preview", None),
+            Check::Limited => status(host, b"limited", None),
+        };
         return 0;
     }
     let offered = terminated(&man.label);
@@ -255,7 +328,13 @@ extern "C" fn rust_upd_run(
         let _ = status(host, b"fail", offered);
         return -1;
     }
-    if host.launch().is_none() {
+    if revision != host.revision() || enabled != host.previews() {
+        files::cancel(host);
+        let _ = status(host, b"idle", None);
+        return 0;
+    }
+    if recovery::launch(host, enabled, revision).is_none() {
+        files::cancel(host);
         let _ = status(host, b"helper", offered);
         return -1;
     }

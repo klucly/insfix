@@ -95,7 +95,7 @@ async function test(page) {
             ["busy", "Updating", false], ["same", "Up to date", false],
             ["queued", "Exit game to update", false], ["helper", "Check InsFix.exe", true],
             ["ready", "Restart to take effect", false], ["fail", "Failed", true],
-            ["down", "Unreachable", false], ["idle", "Update", true]
+            ["limited", "Retry prerelease", true], ["down", "Unreachable", false], ["idle", "Update", true]
         ]) {
             window.UPDATE_STATE = state;
             poll();
@@ -104,6 +104,33 @@ async function test(page) {
             check(btn.getAttribute("href") === (enabled ? "update://check" : null), "update link");
             check((el("ver").style.display === "none") === ["same", "down"].includes(state), "version");
         }
+        window.INSTALLED_LABEL = window.PATCH_LABEL = "1.0.1";
+        window.UPDATE_TRACK = "Prerelease";
+        window.UPDATE_STATE = "no_preview";
+        poll();
+        check(el("btn-update").textContent === "No prereleases available", "empty feed");
+        check(!el("btn-update").hasAttribute("href"), "empty feed disabled");
+        check(el("ver").textContent === "Installed 1.0.1", "installed stable");
+        window.UPDATE_STATE = "limited";
+        poll();
+        check(el("btn-update").getAttribute("href") === "update://check", "retry enabled");
+        check(el("ver").textContent === "Installed 1.0.1", "retry label");
+        window.UPDATE_STATE = "idle";
+        window.PATCH_LABEL = "1.0.2";
+        poll();
+        check(el("ver").textContent === "Release · 1.0.2", "stable offer on preview track");
+        window.INSTALLED_LABEL = window.PATCH_LABEL = "1.1-pre.1";
+        window.UPDATE_TRACK = "Release";
+        window.UPDATE_STATE = "same";
+        poll();
+        check(el("btn-update").textContent === "Awaiting release", "opted out");
+        check(el("ver").textContent === "Installed 1.1-pre.1", "installed prerelease");
+        window.UPDATE_TRACK = "Prerelease";
+        window.UPDATE_STATE = "idle";
+        window.PATCH_LABEL = "1.1-pre.2";
+        poll();
+        check(el("ver").textContent === "Prerelease · 1.1-pre.2", "offered prerelease");
+        check(el("ver").title.includes("1.1-pre.1"), "installed label");
         el("btn-filter").onclick();
         poll();
         check(el("join").style.display === "none" && el("empty"), "pending filter");

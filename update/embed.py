@@ -43,6 +43,8 @@ def write_key_header(dest, keys, running_version=None, history=()):
 #define UPD_LABEL "%s"
 #define UPD_CHANNEL %d
 %s#define UPD_OFFER "/%s"
+#define UPD_PREVIEW "%s"
+#define UPD_DOWNLOAD "%s"
 #define UPD_GITHUB_MANIFEST "%s"
 #define UPD_GITHUB_SIG "%s"
 #define UPD_GITHUB_NEWS "%s"
@@ -57,6 +59,8 @@ static const unsigned char UPD_IDS[%d] = { %s };
         channel,
         receipts,
         common.channel_manifest(channel),
+        f"https://raw.githubusercontent.com/{common.GITHUB_REPO}/refs/heads/{common.PRERELEASE_BRANCH}",
+        common.GITHUB_RELEASES + "/download/v",
         url,
         url + ".insig",
         common.GITHUB_NEWS,

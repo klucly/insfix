@@ -177,8 +177,9 @@ static int hex_eq(const unsigned char raw[32], const char *hex) {
    verification routines and generated data without storing absolute pointers. */
 _Static_assert(UPD_KEY_COUNT == 2 && sizeof UPD_PKS == 64 && sizeof UPD_IDS == 96, "keys");
 _Static_assert(sizeof(struct spam_state) == 2064, "spam_state");
-_Static_assert(sizeof(struct upd_host) == 44 && offsetof(struct upd_host, ctx) == 32 &&
-               offsetof(struct upd_host, read_file) == 40, "upd_host");
+_Static_assert(sizeof(struct upd_host) == 52 && offsetof(struct upd_host, ctx) == 32 &&
+               offsetof(struct upd_host, read_file) == 40 && offsetof(struct upd_host, read_state) == 44 &&
+               offsetof(struct upd_host, track_revision) == 48, "upd_host");
 _Static_assert(sizeof(struct news_source) == 440, "news_source");
 
 int upd_verify(const unsigned char *msg, unsigned n, const unsigned char *sig, unsigned sig_n) {
@@ -194,6 +195,8 @@ int upd_digest(const unsigned char *data, unsigned n, const char *hex) {
 
 unsigned upd_version(void) { return UPD_VERSION; }
 
+#define STRING_VALUE(x) #x
+#define STRINGIFY(x) STRING_VALUE(x)
 const char *upd_string(unsigned which) {
     switch (which) {
         case 0: return UPD_LABEL;
@@ -202,6 +205,10 @@ const char *upd_string(unsigned which) {
         case 3: return UPD_GITHUB_NEWS;
         case 5: return UPD_OFFER;
         case 6: return UPD_OFFER ".insig";
+        case 7: return UPD_PREVIEW UPD_OFFER;
+        case 8: return UPD_PREVIEW UPD_OFFER ".insig";
+        case 9: return STRINGIFY(UPD_CHANNEL);
+        case 10: return UPD_DOWNLOAD;
         default: return UPD_GITHUB_NEWS_SIG;
     }
 }

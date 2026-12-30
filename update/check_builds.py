@@ -55,8 +55,11 @@ def check(pristine, models, root, wine=False):
     if publish.checked_build(client)[publish.CLIENT] != verified[publish.CLIENT]:
         raise SystemExit("client-only and full builds produce different clients")
     archive = publish.build_archive(full, pristine)
+    recovery = publish.recovery_image(archive)
     if archive != publish.build_archive(repeat, pristine):
         raise SystemExit("patch archives differ")
+    if recovery != publish.recovery_image(archive):
+        raise SystemExit("recovery executables differ")
     signers = selftest.test_signers()
     keys = [(s["pk"], s["cred"]) for s in signers]
     version, label = common.read_version()

@@ -4,6 +4,7 @@
 use core::ffi::{CStr, c_char, c_void};
 use core::mem::{offset_of, size_of};
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 type Context = *mut c_void;
 type Path = [u16; 520];
@@ -22,15 +23,21 @@ pub(super) struct Host {
     write_file: Option<Write>,
     move_file: Option<Move>,
     delete_file: Option<FileOp>,
-    launch: Option<unsafe extern "C" fn(Context) -> i32>,
+    launch: Option<unsafe extern "C" fn(Context, *const u8, usize) -> i32>,
     discover: Option<unsafe extern "C" fn(Context, *mut u8, usize) -> i32>,
     ctx: Context,
     game: *const u16,
     read_file: Option<Read>,
+    read_state: Option<unsafe extern "C" fn(Context, i32, *mut u8, usize, *mut usize) -> i32>,
+    track_revision: *const [AtomicU32; 2],
 }
 
 const _: () = {
-    assert!(size_of::<Host>() == 44);
+    assert!(
+        size_of::<Host>() == 52
+            && offset_of!(Host, track_revision) == 48
+            && offset_of!(Host, read_state) == 44
+    );
     assert!(offset_of!(Host, ctx) == 32 && offset_of!(Host, read_file) == 40);
 };
 
@@ -72,6 +79,35 @@ impl Host {
         self.alloc.is_some() && self.release.is_some() && self.fetch.is_some()
     }
 
+    pub fn state<'a>(&self, receipt: bool, buf: &'a mut [u8]) -> Option<&'a [u8]> {
+        let mut n = 0;
+        success(unsafe {
+            (self.read_state?)(
+                self.ctx,
+                receipt.into(),
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut n,
+            )
+        })?;
+        buf.get(..n)
+    }
+
+    pub fn revision(&self) -> u32 {
+        self.start_revision(false)
+    }
+
+    pub fn start_revision(&self, click: bool) -> u32 {
+        // The menu stores the click snapshot before starting the sole worker.
+        // Both game-lifetime words are aligned and read atomically.
+        unsafe { self.track_revision.as_ref() }
+            .map_or(0, |r| r[usize::from(click)].load(Ordering::Acquire))
+    }
+
+    pub fn previews(&self) -> bool {
+        self.state(false, &mut [0; 16]) == Some(b"prerelease\n")
+    }
+
     pub fn can_read(&self) -> bool {
         self.read_file.is_some()
     }
@@ -105,11 +141,18 @@ impl Host {
     }
 
     pub fn fetch<'a>(&self, url: &CStr, buf: &'a mut [u8]) -> Option<&'a [u8]> {
+        self.fetch_status(url, buf).ok()
+    }
+
+    pub fn fetch_status<'a>(&self, url: &CStr, buf: &'a mut [u8]) -> Result<&'a [u8], i32> {
         let mut n = 0;
-        success(unsafe {
-            (self.fetch?)(self.ctx, url.as_ptr(), buf.as_mut_ptr(), buf.len(), &mut n)
-        })?;
-        buf.get(..n).filter(|body| !body.is_empty())
+        let code = unsafe {
+            (self.fetch.ok_or(-1)?)(self.ctx, url.as_ptr(), buf.as_mut_ptr(), buf.len(), &mut n)
+        };
+        if code != 0 {
+            return Err(code);
+        }
+        buf.get(..n).filter(|body| !body.is_empty()).ok_or(-1)
     }
 
     // Keep the wide path arrays out of the caller's stack frame. The game
@@ -163,8 +206,8 @@ impl Host {
     }
 
     #[inline(never)]
-    pub fn launch(&self) -> Option<()> {
-        success(unsafe { (self.launch?)(self.ctx) })
+    pub fn launch(&self, image: &[u8]) -> Option<i32> {
+        Some(unsafe { (self.launch?)(self.ctx, image.as_ptr(), image.len()) })
     }
 
     #[inline(never)]

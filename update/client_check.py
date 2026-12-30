@@ -122,7 +122,7 @@ def check_release(outputs, keys, version, pristine=None, expected=None, history=
 
 
 def check_prerelease(files, keys, version, history):
-    """The unchanged game must reject even a genuinely signed misrouted preview."""
+    """Even a genuinely signed preview is invalid on the stable feed."""
     with tempfile.TemporaryDirectory(prefix="insfix-preview-") as tmp:
         root = Path(tmp)
         binary = root / "client"

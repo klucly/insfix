@@ -43,13 +43,15 @@ struct upd_imp {
 #define UPD_IMPORT(name, slot, offset) pfn_##name name;
 #include "upd_imports.inc"
 #undef UPD_IMPORT
+    const unsigned *track_revision;
 };
 
 #define UPD_IMPORT(name, slot, offset) \
     _Static_assert(__builtin_offsetof(struct upd_imp, name) == offset, #name " offset");
 #include "upd_imports.inc"
 #undef UPD_IMPORT
-_Static_assert(sizeof(void *) == 4 && sizeof(struct upd_imp) == 40, "x86 import table");
+_Static_assert(sizeof(void *) == 4 && sizeof(struct upd_imp) == 44 &&
+               __builtin_offsetof(struct upd_imp, track_revision) == 40, "x86 import table");
 _Static_assert(sizeof(struct spam_state) == 2064, "spam_state size");
 _Static_assert(__builtin_offsetof(struct spam_state, cur) == 0, "cur offset");
 _Static_assert(__builtin_offsetof(struct spam_state, n) == 4, "n offset");
@@ -79,6 +81,7 @@ struct win_ctx {
     pfn_HttpHeaders http_hdr;
     pfn_LoadLibraryExA load;
     pfn_GetProcAddress proc;
+    void *kernel;
 };
 
 enum {
@@ -208,7 +211,7 @@ static int w_read(void *ctx, const unsigned short *path, unsigned char *dst, uns
         got += chunk;
     }
     /* A file that does not fit is not a partial list. */
-    if (w->read(h, &one, 1, &extra, 0) && extra) {
+    if (!w->read(h, &one, 1, &extra, 0) || extra) {
         w->close(h);
         return -1;
     }
@@ -217,15 +220,140 @@ static int w_read(void *ctx, const unsigned short *path, unsigned char *dst, uns
     return 0;
 }
 
+/* State lives beside the game executable. Never accept a path from the UI
+   or follow a junction into a different installation's preferences. */
+typedef unsigned (__attribute__((stdcall)) *attrs_fn)(const unsigned short *);
+typedef unsigned (__attribute__((stdcall)) *error_fn)(void);
+typedef int (__attribute__((stdcall)) *flush_fn)(void *);
+struct game_state {
+    unsigned short path[520];
+    unsigned n;
+    attrs_fn attrs;
+    error_fn error;
+    flush_fn flush;
+};
+
+static unsigned short *at_root(struct game_state *s, const char *name) {
+    unsigned i = s->n;
+    while (*name) s->path[i++] = *name++;
+    s->path[i] = 0;
+    return s->path;
+}
+
+static int state_root(struct win_ctx *w, struct game_state *s) {
+    void *k = w->kernel;
+    if (!k) return -1;
+    pfn_GetModuleFileNameW module = (pfn_GetModuleFileNameW)w->proc(k, "GetModuleFileNameW");
+    s->attrs = (attrs_fn)w->proc(k, "GetFileAttributesW");
+    s->error = (error_fn)w->proc(k, "GetLastError");
+    s->flush = (flush_fn)w->proc(k, "FlushFileBuffers");
+    if (!module || !s->attrs || !s->error || !s->flush) return -1;
+    s->n = module(0, s->path, 520);
+    if (!s->n || s->n >= 520) return -1;
+    while (s->n && s->path[s->n-1] != '\\' && s->path[s->n-1] != '/') s->n--;
+    /* All suffixes passed to at_root are fixed and shorter than 64. */
+    if (!s->n || s->n > 520 - 64) return -1;
+    unsigned attr = s->attrs(at_root(s, ".insfix"));
+    return (attr & 0x410) == 0x10 ? 0 : -1;
+}
+
+static int plain_file(struct game_state *s, const char *name, int missing_ok) {
+    unsigned attr = s->attrs(at_root(s, name));
+    if (attr == ~0u) return missing_ok && s->error() == 2;
+    return !(attr & 0x410);
+}
+
+static int w_state(void *ctx, int receipt, unsigned char *dst, unsigned cap, unsigned *out) {
+    struct game_state s;
+    if (state_root(ctx, &s) ||
+        !plain_file(&s, receipt ? ".insfix\\installed" : ".insfix\\track", 0)) return -1;
+    return w_read(ctx, s.path, dst, cap, out);
+}
+
+/* Exclusive sharing conflicts with the helper's open read/write lock handle.
+   Do not wait for an updater on the menu thread. */
+static void *state_lock(struct win_ctx *w, struct game_state *s) {
+    if (!plain_file(s, ".insfix\\lock", 1)) return (void *)-1;
+    return w->create(s->path, GENERIC_READ | GENERIC_WRITE, 0, 0, 4 /* OPEN_ALWAYS */,
+                     FILE_NORMAL, 0);
+}
+
+/* Use a new file so an interrupted write or an existing linked temp file
+   cannot corrupt the destination. Read back before the atomic move. */
+static __attribute__((noinline)) int replace_checked(struct win_ctx *w, struct game_state *s,
+        const char *tmp, const char *dst, const unsigned char *data, unsigned n, int replace) {
+    unsigned short source[520];
+    unsigned char buf[512];
+    unsigned i, count, off = 0;
+    if (!w->read || !plain_file(s, dst, 1)) return -1;
+    /* The installation lock excludes other writers of our private temp. */
+    if (!plain_file(s, tmp, 1)) return -1;
+    w->del(s->path);
+    for (i = 0; s->path[i]; i++) source[i] = s->path[i];
+    source[i] = 0;
+    void *file = w->create(source, GENERIC_WRITE, 0, 0, 1 /* CREATE_NEW */, FILE_NORMAL, 0);
+    if (bad_handle(file)) return -1;
+    int ok = w->write(file, data, n, &count, 0) && count == n && s->flush(file);
+    w->close(file);
+    if (!ok) goto fail;
+    file = w->create(source, GENERIC_READ, 0, 0, OPEN_EXISTING, FILE_NORMAL, 0);
+    if (bad_handle(file)) goto fail;
+    while (off < n) {
+        if (!w->read(file, buf, sizeof buf, &count, 0) || !count || count > n - off) goto bad;
+        for (i = 0; i < count; i++) if (buf[i] != data[off++]) goto bad;
+    }
+    if (!w->read(file, buf, 1, &count, 0) || count) goto bad;
+    w->close(file);
+    if (w->move(source, at_root(s, dst), replace ? MOVE_REPLACE : 0)) return 0;
+    goto fail;
+bad:
+    w->close(file);
+fail:
+    w->del(source);
+    return -1;
+}
+
+/* Mode 6 reads the selection. Modes 7 and 8 explicitly set it. */
+static __attribute__((noinline)) int w_track(struct win_ctx *w, int mode) {
+    static const unsigned char preview[] = "prerelease\n", stable[] = "release\n";
+    struct game_state s;
+    unsigned char buf[16];
+    unsigned n, i;
+    if (mode == 6) {
+        if (w_state(w, 0, buf, sizeof buf, &n) || n != sizeof preview - 1) return 0;
+        for (i = 0; i < n; i++) if (buf[i] != preview[i]) return 0;
+        return 1;
+    }
+    if (state_root(w, &s)) return -1;
+    void *lock = state_lock(w, &s);
+    if (bad_handle(lock)) return -1;
+    /* The JSON is the commit marker. Never acknowledge a switch while
+       an older request could still be consumed by the waiting process. */
+    int cancelled = w->del(at_root(&s, "insurgency\\insfix-request.json"));
+    if (!cancelled && s.error() != 2) {
+        w->close(lock);
+        return -1;
+    }
+    w->del(at_root(&s, "insurgency\\insfix-request.json.insig"));
+    w->del(at_root(&s, "insurgency\\insfix-request.zip"));
+    int rc = replace_checked(w, &s, ".insfix\\track.tmp", ".insfix\\track",
+                            mode == 8 ? preview : stable,
+                            mode == 8 ? sizeof preview - 1 : sizeof stable - 1, 1);
+    /* Refresh Home if the request was cancelled but selection failed. */
+    if (rc && cancelled) rc = -2;
+    w->close(lock);
+    return rc;
+}
+
 static void u_to_a(char *dst, unsigned v);
 
-static int w_launch(void *ctx) {
+static __attribute__((noinline)) int w_start(void *ctx) {
     typedef unsigned (__attribute__((stdcall)) *get_pid_fn)(void);
     typedef int (__attribute__((stdcall)) *create_fn)(
         const unsigned short *, unsigned short *, void *, void *, int, unsigned,
         void *, const unsigned short *, void *, void *);
     struct win_ctx *w = ctx;
-    void *kernel = w->load("kernel32.dll", 0, 0);
+    void *kernel = w->kernel;
     static const char exe[] = "InsFix.exe";
     static const char args[] = "InsFix.exe update --request --wait ";
     unsigned short path[520], cmd[64];
@@ -237,7 +365,8 @@ static int w_launch(void *ctx) {
     pfn_GetModuleFileNameW module = (pfn_GetModuleFileNameW)w->proc(kernel, "GetModuleFileNameW");
     get_pid_fn get_pid = (get_pid_fn)w->proc(kernel, "GetCurrentProcessId");
     create_fn create = (create_fn)w->proc(kernel, "CreateProcessW");
-    if (!create || !get_pid || !module) return -1;
+    error_fn error = (error_fn)w->proc(kernel, "GetLastError");
+    if (!create || !get_pid || !module || !error) return -1;
     n = module(0, path, 520);
     if (!n || n >= 520) return -1;
     while (n && path[n-1] != '\\' && path[n-1] != '/') n--;
@@ -249,10 +378,40 @@ static int w_launch(void *ctx) {
     cmd[n] = 0;
     /* Explicit application path and a fixed argument list. CREATE_NO_WINDOW
        hides the console. Only errors need a dialog after the game exits. */
-    if (!create(path, cmd, 0, 0, 0, 0x08000000u, 0, 0, si, pi)) return -1;
+    if (!create(path, cmd, 0, 0, 0, 0x08000000u, 0, 0, si, pi)) {
+        unsigned code = error();
+        /* Only FILE_NOT_FOUND or BAD_EXE_FORMAT. Never replace a helper
+           because of a sharing violation, permission error or policy. */
+        return code == 2 ? 1 : code == 193 ? 2 : -1;
+    }
     w->close(pi[0]);
     w->close(pi[1]);
     return 0;
+}
+
+static int w_launch(void *ctx, const unsigned char *image, unsigned n) {
+    struct win_ctx *w = ctx;
+    struct game_state s;
+    if (!n) {
+        int rc = w_start(w);
+        return rc > 0 ? 1 : rc;
+    }
+    if (state_root(w, &s)) return -1;
+    void *lock = state_lock(w, &s);
+    if (bad_handle(lock)) return -1;
+    if (s.attrs(at_root(&s, ".insfix\\pending")) != ~0u || s.error() != 2) {
+        w->close(lock);
+        return -1;
+    }
+    /* A manual repair may have succeeded while we verified the receipt. */
+    int rc = w_start(w);
+    if (rc > 0) {
+        if (replace_checked(w, &s, ".insfix\\helper.tmp", "InsFix.exe", image, n, rc == 2))
+            rc = -1;
+        else rc = w_start(w);
+    }
+    w->close(lock);
+    return rc;
 }
 
 static int w_fetch(void *ctx, const char *url, unsigned char *dst, unsigned cap, unsigned *out) {
@@ -316,7 +475,7 @@ fail:
     if (req) w->http_close(req);
     if (con) w->http_close(con);
     if (ses) w->http_close(ses);
-    return -1;
+    return status == 404 ? 404 : -1;
 }
 
 static int load_http(struct win_ctx *ctx, pfn_LoadLibraryExA load, pfn_GetProcAddress proc) {
@@ -448,6 +607,9 @@ int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam, struct news_s
     ctx.mkdir = (pfn_CreateDirectoryW)proc(k32, "CreateDirectoryW");
     if (!ctx.move || !ctx.del) return -1;
 
+    ctx.kernel = k32;
+    ctx.proc = proc;
+    if (mode >= 6 && mode <= 8) return w_track(&ctx, mode);
     getmod = imp->GetModuleHandleExW;
     modname = imp->GetModuleFileNameW;
     if (!getmod || !modname) return -1;
@@ -467,6 +629,8 @@ int upd_go(struct upd_imp *imp, int mode, struct spam_state *spam, struct news_s
     host.move_file = w_move;
     host.delete_file = w_delete;
     host.launch = w_launch;
+    host.read_state = w_state;
+    host.track_revision = imp->track_revision;
     host.read_file = ctx.read ? w_read : 0;
     host.ctx = &ctx;
     host.game = game;

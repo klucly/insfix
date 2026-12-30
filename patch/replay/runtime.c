@@ -172,6 +172,7 @@ extern int module_path(unsigned short *, unsigned, const unsigned short *, int);
 static void ui(void) {
     assert(option_command("SpamOff") == 1 && option_command("SpamOn") == 2);
     assert(option_command("SpamToggle") == 3 && option_command("BtnInsFix") == 4);
+    assert(option_command("InsFixRelease") == 5 && option_command("InsFixPrerelease") == 6);
     assert(!option_command("SpamOnx") && !option_command("spamoff"));
     char label[65] = "Version";
     version_label(label, " test");

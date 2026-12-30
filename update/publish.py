@@ -47,6 +47,7 @@ def compile_helper(header, windows=True):
     directory = UPDATER / "target"
     if not windows:
         directory /= "verification"
+        cmd.extend(["--bin", "insfix"])
     env["CARGO_TARGET_DIR"] = str(directory)
     subprocess.run(cmd, cwd=UPDATER, env=env, check=True)
     if windows:
@@ -56,6 +57,20 @@ def compile_helper(header, windows=True):
             raise SystemExit("standalone helper is missing its license or notices")
         return exe
     return directory / "debug/insfix"
+
+
+RECOVERY = "InsFixRecovery.exe"
+
+
+def recovery_image(blob):
+    directory = UPDATER / "target/i686-pc-windows-gnu/release"
+    if (directory / "insfix.exe").read_bytes() != check_archive(blob):
+        raise SystemExit("recovery build does not match the release helper")
+    data = (directory / "recovery.exe").read_bytes()
+    if (not data.startswith(b"MZ") or notices.checked() not in data
+            or (common.ROOT / "LICENSE").read_bytes() not in data):
+        raise SystemExit("invalid recovery tool or missing notices")
+    return data
 
 
 def check_archive(blob):

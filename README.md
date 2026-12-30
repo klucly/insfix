@@ -44,7 +44,9 @@ The package contains patches for four DLLs and seven menu and playlist files. Ea
 
 ## Optional experimental builds
 
-This requires an installer that lists `track` in `.\InsFix.exe --help`. Build 48 and earlier do not support it. Close the game and run the following from PowerShell beside `insurgency.exe`.
+Build 48 and earlier do not have this feature. On a track-aware build, open **Settings → Game → InsFix → Update track**. **Release** is the default. Choose **Prerelease** for experimental builds. Home checks again after a change. Click **Update** to queue an eligible build, then exit the game. A newer stable fix takes priority over an older experimental build.
+
+The installer and game share this setting for each installation. To use the installer directly, close the game and run the following commands in PowerShell beside `insurgency.exe`.
 
 | Command | Effect |
 | --- | --- |
@@ -54,7 +56,9 @@ This requires an installer that lists `track` in `.\InsFix.exe --help`. Build 48
 | `.\InsFix.exe track release` | Return to stable updates. This is the default. |
 | `.\InsFix.exe recover` | Check only the stable feed once, without changing your selection. |
 
-Changing the selection does not install or downgrade anything. Double-clicking the helper follows the saved selection. In-game Update still checks the usual LAN and stable sources. Use the standalone helper for experimental builds. If your experimental build is newer than stable, wait for a higher stable build or use rollback if the previous snapshot is suitable. Keep the updated helper in place. Older installers cannot read prerelease receipts.
+Changing track in the game cancels the queued update. Your installed version stays in place. If you switch to Release while ahead of stable, Home shows **Awaiting release** until a higher release arrives. You can also use rollback if the previous snapshot is suitable. Keep the updated helper in place. Older installers cannot read prerelease receipts.
+
+A signed LAN offer still takes priority in the game. The standalone installer checks GitHub directly. If the experimental feed is unavailable, both can still offer a newer verified stable build. **No prereleases available** means the optional feed has no manifest for your build generation. **Retry prerelease** means the check failed. In either case Home shows your installed version unless a newer stable update is available.
 
 ## Verify, repair or remove InsFix
 
@@ -68,6 +72,14 @@ Close the game and run these commands from the game folder in PowerShell. They w
 | `.\InsFix.exe uninstall` | Restore the original files and remove managed files that were absent before installation. |
 
 If a managed DLL matches neither the saved original nor the installed patch, `verify` identifies it and both `repair` and `uninstall` stop before changing game files. Back up the DLL and check whether Steam or another mod changed it. If Steam updated the game, confirm compatibility before proceeding. Both commands can restore a missing DLL.
+
+### If InsFix.exe fails to start
+
+When you click **Update**, a track-aware client can restore a missing or invalid helper from the signed copy saved with the running game build. It retries the launch after repair. If **Check InsFix.exe** remains, close the game and keep `.insfix` intact.
+
+If available, download `InsFixRecovery.exe` from the [official stable release](https://github.com/klucly/insfix/releases/latest), place it beside `insurgency.exe` and run `.\InsFixRecovery.exe --restore` in PowerShell. Add `--replace` only to overwrite a broken existing helper. This offline tool restores the installed build’s helper, which can be older after a rollback. It leaves game files and backups alone.
+
+If that saved helper has a bug, get a fresh compatible `InsFix.exe` from the official stable release instead. A replacement executable cannot recreate lost originals or a damaged receipt.
 
 An interrupted installation is recovered the next time you run InsFix. Run `verify` before playing. Keep `.insfix` until you have verified the restoration and no longer need rollback. After uninstalling you can remove that folder and `InsFix.exe`. If the backup is lost, use Steam verification and restore any custom files from your own backup. Restoring files cannot reverse a ban.
 

@@ -17,8 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import announcements
 import common
 import helper_review
+import hotfix
 import publish
 import prerelease
+import publication_lock
 import notices
 import transitions
 
@@ -28,9 +30,9 @@ def targets_for(mode):
         return [mode]
     if mode == "dev":
         return ["dev"]
-    if mode == "all":
+    if mode in ("all", "hotfix"):
         return ["dev", "github"]
-    raise SystemExit("usage: python3 update/pipeline.py dev|all|prerelease")
+    raise SystemExit("usage: python3 update/pipeline.py dev|all|prerelease|hotfix")
 
 
 def build_full(folder):
@@ -83,11 +85,13 @@ def _ignore_path(path):
         return None
 
 
-def require_release_commit(changes_path):
-    """The GitHub tag points at origin/dev. That commit has to be this version."""
+def require_release_commit(changes_path, branch="dev", *, preparing=True):
+    """Check the pushed, reviewed release source and VERSION."""
     skip = set()
     ignored = _ignore_path(changes_path)
     if ignored:
+        if ignored != "CHANGES.txt":
+            raise SystemExit("use root CHANGES.txt or a changelog outside the checkout")
         skip.add(ignored)
     dirty = []
     for line in subprocess.check_output(
@@ -99,20 +103,19 @@ def require_release_commit(changes_path):
         dirty.append(path)
     if dirty:
         raise SystemExit(
-            "commit these on dev before publishing everywhere:\n" + "\n".join(dirty)
+            f"commit these on {branch} before publishing:\n" + "\n".join(dirty)
         )
-    head = _git("rev-parse", "HEAD")
-    origin = _git("rev-parse", "origin/dev")
-    if head != origin:
-        raise SystemExit("push dev before publishing everywhere; origin/dev is behind")
-    branch = _git("rev-parse", "--abbrev-ref", "HEAD")
-    if branch != "dev":
-        raise SystemExit(f"publishing everywhere runs from dev, and this checkout is {branch}")
+    # On resume the branch may have moved since successful publication.
+    # The live branch is checked under the lock before any new release.
+    if preparing and _git("rev-parse", "HEAD") != _git("rev-parse", "origin/" + branch):
+        raise SystemExit(f"push {branch} before publishing")
+    if _git("rev-parse", "--abbrev-ref", "HEAD") != branch:
+        raise SystemExit(f"expected release branch {branch}")
     version, label = common.read_version()
     shown = _git("show", "HEAD:update/VERSION")
     lines = [item for item in shown.splitlines() if item.strip()]
     if lines != [str(version), label]:
-        raise SystemExit("update/VERSION on dev does not match this checkout")
+        raise SystemExit(f"update/VERSION on {branch} does not match this checkout")
 
 
 
@@ -184,9 +187,21 @@ def upload_github(info, files, api=_api):
 
     preview = info.get("mode") == "prerelease"
     before = prerelease.stable(call, info["version"]) if preview else None
+    if info.get("hotfix"):
+        before = hotfix.check_remote(info, call)
     matches = remote_state()
     if len(matches) > 1:
         raise SystemExit("ambiguous releases for " + tag)
+
+    def check_branch_head():
+        branch = "hotfix" if info.get("hotfix") else "dev"
+        if call("GET", "/git/ref/heads/" + branch)["object"]["sha"] != sha:
+            raise SystemExit(f"remote {branch} branch moved, review release source again")
+
+    # A matching already-published release can finish interrupted follow-up
+    # work. New drafts and publication must use the current remote branch.
+    if not matches or matches[0]["draft"]:
+        check_branch_head()
     expected = dict(tag_name=tag, target_commitish=sha, name=info["label"],
                     body=info["changes"], prerelease=preview)
     release = matches[0] if matches else call("POST", "/releases", payload=dict(expected, draft=True))
@@ -240,7 +255,12 @@ def upload_github(info, files, api=_api):
             raise SystemExit("GitHub draft changed during upload")
         if preview and prerelease.stable(call, info["version"]) != before:
             raise SystemExit("stable Latest changed during upload")
+        if info.get("hotfix") and hotfix.check_remote(info, call) != before:
+            raise SystemExit("stable Latest changed during upload")
+        check_branch_head()
         flags = {"draft": False, "prerelease": preview}
+        if info.get("hotfix"):
+            flags["make_latest"] = "true"
         if preview:
             flags["make_latest"] = "false"
         result = call("PATCH", path, payload=flags)
@@ -253,6 +273,8 @@ def upload_github(info, files, api=_api):
                 or prerelease.stable(call, info["version"]) != before):
             raise SystemExit("cannot confirm prerelease or unchanged stable Latest")
         prerelease.confirm_public(f"{common.GITHUB_RELEASES}/download/{tag}", files)
+    if info.get("hotfix") and hotfix.check_remote(info, call)[1:] != (tag, sha):
+        raise SystemExit("hotfix not confirmed as Latest")
     print(f"GitHub release {tag} complete")
 
 
@@ -264,16 +286,25 @@ def stage():
     return stage_root() / "pending"
 
 
-def prepare(mode, changelog=None, build=None):
+def check_source(mode, changelog, base, *, preparing=True):
+    if mode == "hotfix":
+        require_release_commit(changelog, branch="hotfix", preparing=preparing)
+        return hotfix.pin(base or "", _git)
+    if mode != "dev":
+        require_release_commit(changelog, preparing=preparing)
+    return None
+
+
+def prepare(mode, changelog=None, build=None, *, base=None):
     targets = targets_for(mode)
     changes = read_changes(changelog) if mode != "dev" else None
-    if changes:
-        require_release_commit(changelog)
+    pinned = check_source(mode, changelog, base)
     credentials = key_set()
     head = _git("rev-parse", "HEAD")
     version, label = common.read_version()
     preview = mode == "prerelease"
     prerelease.validate(mode, version, label)
+    prerelease.check_number(version)
     channels = transitions.fingerprint([] if preview else targets, version, common.key_history(), common.load_fido_keys())
     reviewed = helper_review.check(building=True)
     blob = release_archive(build)
@@ -291,14 +322,20 @@ def prepare(mode, changelog=None, build=None):
     info = dict(helper_review=reviewed, key_set=credentials, channels=channels, mode=mode,
                 version=version, label=label, commit=head, changes=changes,
                 changelog=_ignore_path(changelog), source_news=None if preview else source_news_hash())
-    if changes:
-        require_release_commit(changelog)
+    if pinned != check_source(mode, changelog, base):
+        raise SystemExit("hotfix source changed during preparation")
+    if pinned:
+        info["hotfix"] = pinned
     if _git("rev-parse", "HEAD") != head:
         raise SystemExit("HEAD changed during preparation")
     root = stage_root()
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         folder = Path(tmp) / "bundle"
         folder.mkdir()
+        if "github" in targets:
+            recovery = publish.recovery_image(blob)
+            info["recovery_sha256"] = hashlib.sha256(recovery).hexdigest()
+            (folder / publish.RECOVERY).write_bytes(recovery)
         (folder / "plan.json").write_text(json.dumps(info))
         (folder / f"{version}.zip").write_bytes(blob)
         for name, data in docs.items():
@@ -342,6 +379,11 @@ def load_stage():
         raise SystemExit("public credentials changed since preparation")
     if (version, label) != (info["version"], info["label"]):
         raise SystemExit("VERSION changed since preparation")
+    if info["mode"] == "hotfix":
+        changes = info["changelog"]
+        if check_source("hotfix", common.ROOT / changes if changes else None,
+                        info["hotfix"]["tag"], preparing=False) != info["hotfix"]:
+            raise SystemExit("hotfix base changed")
     preview = info["mode"] == "prerelease"
     prerelease.validate(info["mode"], version, label)
     if info["commit"] != _git("rev-parse", "HEAD") or (not preview and info["source_news"] != source_news_hash()):
@@ -358,7 +400,16 @@ def load_stage():
     for name, data in docs.items():
         if (folder / name).read_bytes() != data:
             raise SystemExit(f"staged {name} changed")
+    if "github" in targets:
+        staged_recovery(folder, info)
     return folder, info, blob, docs
+
+
+def staged_recovery(folder, info):
+    image = (folder / publish.RECOVERY).read_bytes()
+    if hashlib.sha256(image).hexdigest() != info["recovery_sha256"]:
+        raise SystemExit("staged recovery image changed")
+    return image
 
 
 def sign_documents(folder, docs, device, keys):
@@ -394,7 +445,7 @@ def verified():
     signatures = {name: (folder / (name + ".insig")).read_bytes() for name in docs}
     outputs = {t: publish.assets(t, info["version"], blob, docs, signatures, allowed)
                for t in targets_for(info["mode"])}
-    prerelease.reserve(info["mode"], info["version"], blob, write=False)
+    prerelease.reserve(info["mode"], info["version"], blob, write=False, required=True)
     import client_check
     if info["mode"] == "prerelease":
         client_check.check_prerelease(outputs["prerelease"], keys, info["version"], history)
@@ -402,6 +453,8 @@ def verified():
         for target, files in outputs.items():
             transitions.add_channels(files, target, info["version"], history, keys)
         client_check.check_release(outputs, keys, info["version"], history=history)
+    if "github" in outputs:
+        outputs["github"][publish.RECOVERY] = staged_recovery(folder, info)
     print(f"Verified {info['mode']} version {info['version']}")
     return info, outputs
 
@@ -449,6 +502,14 @@ def promote_dev(files):
     print(f"Dev promoted {identity}")
 
 
+def public_lock():
+    return publication_lock.Lock(_api, _token()).hold()
+
+
+def check_remote_news(source, files):
+    announcements.check_remote(source, files["news.json"], _api, _token())
+
+
 def upload_news(files):
     announcements.upload(files, _api, _token())
 
@@ -465,7 +526,13 @@ def news_command(args):
     if len(args) in (1, 3) and args[0] in announcements.DESTINATIONS:
         data = (common.news_with_changes(args[1], read_changes(args[2])) if len(args) == 3
                 else common.canonical_news(common.load_news()))
-        folder = announcements.prepare(stage_root(), args[0], data, key_set())
+        # Explicit edits replace the checked-in history. Pin that base in the
+        # plan separately from the edited file used for local change checks.
+        previous = None
+        if len(args) == 1 and args[0] != "dev":
+            posts = json.loads(_git("show", "HEAD:update/news.json"))["posts"]
+            previous = hashlib.sha256(common.canonical_news(posts)).hexdigest()
+        folder = announcements.prepare(stage_root(), args[0], data, key_set(), previous=previous)
         switch(pending, folder)
         print(f"Prepared {args[0]} announcements in {folder}. Review news.json before signing.")
         return
@@ -474,7 +541,7 @@ def news_command(args):
     if not pending.is_dir():
         raise SystemExit("no pending announcements, prepare news first")
     folder = pending.resolve(strict=True)
-    destination, data = announcements.load(folder, key_set())
+    destination, data, previous = announcements.load(folder, key_set())
     print(f"{destination} announcements, {len(data)} bytes in {folder}")
     if args[0] == "sign":
         sign_documents(folder, {"news.json": data}, args[1], common.load_fido_keys())
@@ -493,7 +560,9 @@ def news_command(args):
     if destination != "github":
         generation = announcements.dev_generation(files, keys)
     if destination != "dev":
-        upload_news(files)
+        with public_lock():
+            check_remote_news(previous, files)
+            upload_news(files)
     if destination != "github":
         switch(common.UPDATE / "current", generation)
         print("Dev announcements promoted")
@@ -506,19 +575,23 @@ def promote():
     info, outputs = verified()
     if info["mode"] == "prerelease":
         changes = info["changelog"]
-        require_release_commit(common.ROOT / changes if changes else None)
+        require_release_commit(common.ROOT / changes if changes else None, preparing=False)
         files = outputs["prerelease"]
         check_dev(files, preview=True)
-        upload_github(info, files)
-        prerelease.advance(files, _api, _token())
+        with public_lock():
+            upload_github(info, files)
+            prerelease.advance(files, _api, _token())
         return
     check_dev(outputs["dev"])
     if "github" in outputs:
         changes = info["changelog"]
-        require_release_commit(common.ROOT / changes if changes else None)
-        upload_github(info, outputs["github"])
-        transitions.remember("github", outputs["github"])
-        upload_news(outputs["github"])
+        check_source(info["mode"], common.ROOT / changes if changes else None,
+                     info.get("hotfix", {}).get("tag"), preparing=False)
+        with public_lock():
+            check_remote_news(info["source_news"], outputs["github"])
+            upload_github(info, outputs["github"])
+            transitions.remember("github", outputs["github"])
+            upload_news(outputs["github"])
     promote_dev(outputs["dev"])
     transitions.remember("dev", outputs["dev"])
     if info["changes"]:
@@ -573,15 +646,19 @@ def main():
     with (stage_root() / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args and args[0] in ("sign", "verify", "promote") and not stage().is_dir():
-            raise SystemExit("no pending release, prepare dev, all or prerelease first")
+            raise SystemExit("no pending release, prepare dev, all, hotfix or prerelease first")
         if args in (["transition"], ["transition", "--rotate"]):
             transitions.begin("--rotate" in args)
+        elif len(args) == 2 and args[0] == "unlock-publication":
+            publication_lock.Lock(_api, _token()).unlock(args[1])
         elif args and args[0] == "news":
             news_command(args[1:])
         elif args == ["inventory"]:
             publish.inventory(build)
         elif args == ["dev"]:
             prepare("dev", build=build)
+        elif len(args) == 3 and args[0] == "hotfix":
+            prepare("hotfix", args[2], base=args[1])
         elif len(args) == 2 and args[0] in ("all", "prerelease"):
             prepare(args[0], args[1], build)
         elif len(args) == 2 and args[0] == "sign":
@@ -591,7 +668,7 @@ def main():
         elif args == ["promote"]:
             promote()
         else:
-            raise SystemExit("usage: pipeline.py status | dev [--build DIR] | all CHANGES.txt [--build DIR] | prerelease CHANGES.txt [--build DIR] | sign DEVICE | verify | promote | inventory [--build DIR] | news ... | transition [--rotate]")
+            raise SystemExit("usage: pipeline.py status | dev [--build DIR] | all CHANGES.txt [--build DIR] | prerelease CHANGES.txt [--build DIR] | hotfix vN CHANGES.txt | sign DEVICE | verify | promote | inventory [--build DIR] | news ... | transition [--rotate] | unlock-publication SHA")
 
 
 if __name__ == "__main__":

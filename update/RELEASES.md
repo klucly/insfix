@@ -17,7 +17,7 @@ Run `python3 update/pipeline.py status` to see the checkout version and commit, 
 - Use the normal 32-bit client build environment, Python with cryptography, GCC with 32-bit libraries, Rust 1.92.0 with `rustup target add i586-unknown-linux-gnu`, and the checked-in public header. Official releases also require the local records described below. Install Cargo, `rustup target add i686-pc-windows-gnu` and the MinGW-w64 i686 GCC and binutils toolchain on PATH. Run `(cd updater && cargo fetch --locked)` once to cache the dependencies. Hardware signing uses fido2-token, fido2-assert and setsid. Keep enrollment records local.
 - Restart any old instance of `python3 update/serve.py` once to load the new handler. It requires a promoted patch release. Stop old servers that can still serve legacy DLL packages. For a LAN release, export `INSFIX_DEV_HOST` as the machine's IPv4 address before preparation and use the same value during signing, verification, promotion and serving. The default is loopback for local tests. The server checks the signed package URL against that setting. Changing the signed URL requires a new signature.
 - Allocate a fresh integer and display label in update/VERSION for changed payloads. The deterministic ZIP format changes archive bytes relative to earlier releases, even for the same DLL. **Versions 45 and 46 already have signed local releases.** Reusing the same integer for identical ZIP bytes is supported when promoting dev to GitHub.
-- For GitHub, prepare a clean dev commit with the intended version and source changes, push it, and provide the user's final changelog. Use `GH_TOKEN` or `GITHUB_TOKEN` in the publishing environment with permission to publish releases. The pipeline no longer reads a plaintext credentials file. Private GitHub assets are unavailable to an anonymous game client.
+- For ordinary GitHub releases, prepare a clean dev commit with the intended version and source changes, push it, and provide the final changelog as root `CHANGES.txt` or a file outside the checkout. Use `GH_TOKEN` or `GITHUB_TOKEN` in the publishing environment with permission to publish releases. The pipeline no longer reads a plaintext credentials file. Private GitHub assets are unavailable to an anonymous game client.
 
 ## Review updater changes
 
@@ -33,7 +33,7 @@ diff -u update/helper_review.json "$review_dir/helper_review.json"
 python3 update/check_windows.py
 ```
 
-Review the actual source and dependency diff. The Windows rehearsal uses MinGW, Wine, synthetic game files, a disposable prefix and software test keys. It installs N−1, hands off to N, rolls back and forward, then makes the installed N upgrade to N+1 from an offline bundle without the game launcher. Check the exact packaged helper and its stable discovery separately before shipping. Only adopt the candidate baseline with the reviewed changes after testing. Rerun the offline suites with the new baseline before signing.
+Review the actual source and dependency diff. The Windows rehearsal uses MinGW, Wine, synthetic game files, a disposable prefix and software test keys. It installs N−1, changes tracks through the Windows adapter, checks cancellation and launch failure, hands off to N, restores a lost helper, rejects a truncated receipt, rolls back and forward, then upgrades N to N+1 from an offline bundle. Check the exact packaged helper and its stable discovery separately before shipping. Only adopt the candidate baseline with the reviewed changes after testing. Rerun the offline suites with the new baseline before signing.
 
 This comparison catches accidental changes in the updater tree, embedded notices, generated header and reported tool versions. It does not attest to compiled bytes, environment overrides, external Cargo configuration or build caches. Use a trusted release environment. A reviewed baseline cannot guarantee the next update will succeed.
 
@@ -151,19 +151,38 @@ Feeds through 32 KiB keep the original detached signature. Larger feeds use a si
 
 The ordinary `all` release command still prepends the changelog with the display label from [VERSION](VERSION), keeps a snapshot with the release and updates the same live branch. A regular `dev` build uses the checked-out history.
 
+## Build numbers and publication lock
+
+Fetch the release tags and synchronize signing history before allocating a number. Keep one authoritative copy of `update/generations/builds/` and back it up even for abandoned signatures. The pipeline checks local numeric tags, reservations and numbered archives. It requires history through v48 and a continuous sequence above it. Use the next integer. A retry of the highest reserved build must match the track and ZIP digest. A stable LAN build may graduate with identical bytes. The maximum unsigned 32-bit integer is reserved. Restore missing records before proceeding. The guard cannot see unpublished reservations on another machine.
+
+GitHub promotions, including news-only changes, acquire a shared lock on the `insfix-publication` branch. Allow the publisher to create that branch and advance it by fast-forward. Keep it separate from code and feeds. Competing writers must run the updated publisher. The lock covers public writes. It does not coordinate offline signing, old scripts or manual GitHub edits.
+
+On an interrupted publish, inspect the branch head and pending bundle. A busy lock has no timeout. **Confirm that every publisher has stopped** before running `python3 update/pipeline.py unlock-publication BUSY_COMMIT_SHA` with the exact current busy commit. A stale SHA is rejected. Inspect drafts, tags, Latest and feed state before retrying the same bundle. A failed response can follow a successful write.
+
+Public news updates also check that remote history matches the starting history or the exact intended result. For explicit edits, start from the committed public history and leave edits uncommitted until promotion. If the history differs, reconcile it first.
+
+## Emergency stable hotfix
+
+First ship this reviewed updater and recovery tool through a regular stable `all` release. The old v48 tag lacks the baseline needed for both hotfix and prerelease promotion.
+
+1. Identify a known-good public stable tag in the current compatibility generation. Start the `hotfix` branch from the latest compatible stable release. Keep its updater, signing history, release tools and current public news. Restore `patch/`, `insurgency/` and `update/files.txt` from the chosen good tag. Review any older client’s compatibility with the current helper.
+2. Allocate a higher stable number across both tracks. Set a stable display label and regenerate the public header and label with the current keys and generation. Commit and push the reviewed `hotfix` branch. The workflow checks the clean pushed source against the pinned game tree except for generated build metadata.
+3. Run `python3 update/pipeline.py hotfix vN CHANGES.txt` with the good tag as `vN`. This always builds from source. Inspect the pinned tag and commit in the plan, then use the ordinary `sign` and `verify` steps. Test the outgoing update on disposable stock and on the affected prerelease.
+4. Only with publication authorization, use `promote`. It verifies the remote tag, hotfix branch head and compatible stable updater, publishes stable, checks Latest and updates news and LAN. Retry the same bundle after interruption. Reconcile the new tag, version and news with dev before the next release. Never move an existing tag to repair a build.
+
 ## GitHub prereleases
 
 First ship the track-aware helper on stable using `all`. GitHub prerelease promotion requires the same reviewed helper baseline at the commit tagged by Latest. Changes to updater code, compatibility generation, toolchain or signing history must ship on stable first. Use one publisher across machines and keep a backup of `update/generations/builds/`. Signing reserves a number locally even if interrupted. A stable LAN test can reuse its identical bytes for `all`. Never reuse a prerelease number or convert its tag to stable.
 
 1. Use a fresh higher integer across all tracks and a label ending in `-pre.N`, for example `1.1.0-pre.1`. Review the number before signing and leave room for a recovery build. Start from a clean pushed dev commit as for a stable GitHub release.
 2. Run `python3 update/pipeline.py prerelease CHANGES.txt` with the same build inputs as below. The optional `--build DIR` accepts a verified full build. Inspect the plan, release notes and `prerelease/manifest.json`. The signed trailing fields identify the prerelease track and current numeric generation. The ZIP remains at `releases/download/vN/N.zip`.
-3. Use the usual `sign DEVICE` and `verify` commands. One assertion covers the manifest. The unchanged game reader must reject it even at the stable URL. The standalone verifier tests refusal by default, opt-in installation, opt-out, receipt verification and removal.
+3. Use the usual `sign DEVICE` and `verify` commands. One assertion covers the manifest. The game reader must reject it at the stable URL even with a valid signature. The standalone verifier tests refusal by default, opt-in installation, opt-out, receipt verification and removal.
 4. Only when authorized, use `promote`. It publishes a GitHub prerelease with Latest disabled. Five assets include the helper, numbered ZIP, notices and manifest pair. It verifies unchanged Latest and anonymous downloads, then commits just the active generation's signed pair on `insfix-prerelease`. No LAN, transition archives or announcement feed changes. The changelog appears in GitHub release notes.
 5. If the feed step fails, the prerelease may already be public. Retry the unchanged bundle after checking the remote state and allowing for caching. A previous feed can remain visible until the new pair propagates. Withdrawal cannot revoke queued signed copies. For a broken preview issue a higher corrected build.
 
-The standalone installer always verifies stable first. Only opted-in installations fetch the optional pair at `refs/heads/insfix-prerelease/gG-manifest.json` and its signature on raw.githubusercontent.com. A failed optional check retries once then falls back to stable. A same-number conflict stops the update. A signed stable bridge upgrades a previous generation before the next lookup. `recover` stops after one stable step, so repeat after a bridge if necessary. It still requires a working installer and readable installation state.
+The game keeps LAN priority. Both GitHub paths require a verified stable offer first. Only opted-in installations fetch the optional pair at `refs/heads/insfix-prerelease/gG-manifest.json` and its signature on raw.githubusercontent.com. A failed optional check retries once then falls back to stable. When stable has no newer build, two HTTP 404 responses for the optional manifest show **No prereleases available** in the game. Missing signatures, invalid pairs and network errors keep the retry button available. A same-number conflict stops the update. A signed stable bridge upgrades a previous generation before the next lookup. `recover` stops after one stable step, so repeat after a bridge if necessary. It still requires a working installer and readable installation state.
 
-The helper owns `.insfix/track` under the installation lock. Only the exact bytes `prerelease\n` enable previews. A missing or malformed selection defaults to release. Repair and rollback preserve the selection. Uninstall resets it before committing removal. Use the [track commands](../README.md#optional-experimental-builds) for changes. The current client has no track setting.
+The game and helper share `.insfix/track` under the installation lock. Only the exact bytes `prerelease\n` enable previews. A missing or malformed selection defaults to release. Repair and rollback preserve the selection. Uninstall resets it before committing removal. Use the [track commands](../README.md#optional-experimental-builds) for changes. The in-game setting is under Settings → Game → InsFix. A change cancels an outstanding click and checks the new track on a worker. A single waiting process consumes the remaining request at exit.
 
 ## Steps
 
@@ -202,6 +221,12 @@ For stable releases and LAN tests, follow the steps below.
 - Never edit a signed bundle. If input bytes change, prepare again and sign the new bundle. A lower version cannot roll back an installed client. Use a new higher version carrying the corrected payload or restore the previous verified installation with the game closed.
 - `python3 update/pipeline.py inventory` writes a local inventory under update/staging. It checks DLL digests against SHA256SUMS.txt and verifies the three embedded resources. All listed files are delivered together. The inventory is neither a signed remote attestation nor a check of the live Steam installation.
 
+### Restore the helper
+
+Stable GitHub and hotfix bundles stage `InsFixRecovery.exe` separately and bind its SHA-256 in the local publication plan. The signed ZIP format stays unchanged. The recovery download, like the first installer download, relies on obtaining a trusted official executable. It verifies the installed receipt using active keys, rejects pending transactions and restores only the signed helper. See [player recovery instructions](../README.md#if-insfixexe-fails-to-start).
+
+Automatic recovery on an Update click is limited to missing or invalid-format executables, a matching signed running build, a supported stored ZIP and a receipt up to 64 MiB. The offline recovery program reads larger receipts from disk. Neither path fixes an executable that starts and crashes or a bug in the saved executable. Provide a known-good compatible helper independently. Preserve backups and the transaction journal.
+
 ### Restore an installation locally
 
 Before repair or removal, the helper checks existing managed DLLs against the saved originals and the installed release. An unknown DLL stops the entire operation. Keep the file and investigate the installed game version. Missing DLLs can be rebuilt. Rollback still restores the previous snapshot directly.
@@ -230,7 +255,7 @@ python3 update/test_release.py
 
 The Rust tests cover patch decoding and interrupted transactions. The client suite checks the 32-bit worker against a local file host, including buffer release. The release suite uses disposable signers, an isolated directory, loopback HTTP and a fake GitHub endpoint. Neither publishes a release. The real GitHub flow uses the [release API](https://docs.github.com/en/rest/releases/releases) and [asset API](https://docs.github.com/en/rest/releases/assets).
 
-For a local build comparison run `python3 -B update/check_builds.py --models /path/to/model-corpus`. Supply `--pristine DIR` if needed. It compares two isolated full builds and a client-only build, checks PE metadata, compares the two patch archives and tests both destinations with disposable software signatures. It compares all reconstructed files with the verified outputs.
+For a local build comparison run `python3 -B update/check_builds.py --models /path/to/model-corpus`. Supply `--pristine DIR` if needed. It compares two isolated full builds and a client-only build, checks PE metadata, compares both patch archives and both standalone recovery executables and tests both destinations with disposable software signatures. It compares all reconstructed files with the verified outputs.
 
 The release suite replays the on-disk state before receipt replacement and between the two renames of each backup directory. It checks recovery of the signed release and the prior rollback point.
 

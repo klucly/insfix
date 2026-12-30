@@ -6,6 +6,8 @@ the two enrolled Security Key credentials. This file checks both.
 """
 
 import base64
+import io
+import zipfile
 import hashlib
 import tempfile
 from unittest.mock import patch
@@ -199,6 +201,110 @@ def check_publish_plan():
     notes.unlink()
 
 
+def check_tracks(version):
+    game, www = prepare("tracks")
+    write_case(www, "stable", version + 1, b"release")
+    folder = www / common.GITHUB_REPO / "refs/heads" / common.PRERELEASE_BRANCH
+    folder.mkdir(parents=True)
+    track = game.parent / ".insfix/track"
+    track.parent.mkdir()
+    data = b"preview"
+    number = version + 2
+    archive = github_zip_path(www, number)
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(data)
+
+    def offer(n=number, generation=0):
+        msg = common.canonical_manifest(n, "test-pre.1", len(data),
+                                        hashlib.sha256(data).hexdigest(), common.github_zip_url(n),
+                                        generation=generation)
+        (folder / OFFER).write_bytes(msg)
+        (folder / ASSERTION).write_bytes(sign_man(msg))
+        return msg
+
+    msg = offer()
+    boot(game, www, "idle", 0, "stable")
+    track.write_bytes(b"prerelease\njunk")
+    boot(game, www, "idle", 0, "stable")
+    track.write_bytes(b"prerelease\n")
+    boot(game, www, "idle", 0, "test-pre.1")
+    check(game, www, "queued", 1, 1, "test-pre.1")
+    for tail, value in (("json", msg), ("json.insig", sign_man(msg)), ("zip", data)):
+        if (game / ("insfix-request." + tail)).read_bytes() != value:
+            raise SystemExit("client queued mismatched preview documents")
+    if 'window.UPDATE_TRACK="Prerelease"' not in (game / "html/update_status.js").read_text():
+        raise SystemExit("track status missing")
+    with patch.dict(os.environ, INSFIX_TEST_DELAYED="1"):
+        check(game, www, "idle", 0, 0)
+    with patch.dict(os.environ, INSFIX_TEST_SWITCH_TWICE="1"):
+        check(game, www, "idle", 0, 1)
+    if list(game.glob("insfix-request.*")):
+        raise SystemExit("reselected track retained a cancelled request")
+    offer(generation=1)
+    boot(game, www, "idle", 0, "stable")
+    offer(n=version + 1)
+    boot(game, www, "fail", -1)
+    offer()
+    (folder / ASSERTION).write_bytes(b"x" * 153)
+    check(game, www, "queued", 1, 1, "stable")
+    offer()
+    write_case(www, "hotfix", number + 1, b"hotfix")
+    boot(game, www, "idle", 0, "hotfix")
+    lan = common.canonical_manifest(number, "wrong", len(data), hashlib.sha256(data).hexdigest(),
+                                    f"http://127.0.0.1/{number}.zip")
+    (release_dir(www) / OFFER).write_bytes(lan)
+    (release_dir(www) / ASSERTION).write_bytes(sign_man(lan))
+    boot(game, www, "fail", -1)
+    write_case(www, "stable", version, b"release")
+    (folder / ASSERTION).write_bytes(b"x" * 153)
+    boot(game, www, "limited", 0)
+    (folder / ASSERTION).unlink()
+    boot(game, www, "limited", 0)
+    (folder / OFFER).unlink()
+    boot(game, www, "no_preview", 0)
+    check(game, www, "no_preview", 0, 0)
+    with patch.dict(os.environ, INSFIX_TEST_PREVIEW_OFFLINE="1"):
+        boot(game, www, "limited", 0)
+    write_case(www, "hotfix", number + 1, b"hotfix")
+    boot(game, www, "idle", 0, "hotfix")
+    (release_dir(www) / ASSERTION).unlink()
+    boot(game, www, "down", 0)
+
+
+def check_recovery(version):
+    game, www = prepare("auto-recovery")
+    write_case(www, "next", version + 1, b"update")
+    saved = game.parent / ".insfix/installed"
+    saved.parent.mkdir()
+    helper = b"MZsigned contents"
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as z:
+        z.writestr("insfix.json", b"inventory")
+        z.writestr("InsFix.exe", helper)
+    blob = output.getvalue()
+
+    def receipt(data=blob, n=version, generation=None):
+        msg = common.canonical_manifest(n, "current", len(data), hashlib.sha256(data).hexdigest(),
+                                        common.github_zip_url(n), generation=generation)
+        return len(msg).to_bytes(4, "little") + msg + sign_man(msg) + data
+
+    restored = game / "restored.exe"
+    with patch.dict(os.environ, INSFIX_TEST_RECOVER="1"):
+        for bad in (receipt()[:-1], receipt()[:-1] + b"x", receipt(n=version-1),
+                    receipt(n=version+1), receipt(blob[:38]), receipt(blob.replace(b"MZ", b"zz")),
+                    receipt()[:6] + b"!" + receipt()[7:]):
+            saved.write_bytes(bad)
+            check(game, www, "helper", -1, 1, "next")
+            if restored.exists() or list(game.glob("insfix-request.*")):
+                raise SystemExit("rejected receipt restored or queued an update")
+        for valid in (receipt(), receipt(generation=0)):
+            saved.write_bytes(valid)
+            check(game, www, "queued", 1, 1, "next")
+            if restored.read_bytes() != helper or saved.read_bytes() != valid:
+                raise SystemExit("client did not restore the exact verified helper")
+            restored.unlink()
+
+
 def main():
     global SIGNERS
     SIGNERS = test_signers()
@@ -211,6 +317,8 @@ def main():
         raise SystemExit("units failed")
 
     version, label = common.read_version()
+    check_tracks(version)
+    check_recovery(version)
     dll = b"new-dll-bytes"
     # The client transports opaque signed bytes. The external updater tests
     # below the release pipeline exercise the archive format and installation.

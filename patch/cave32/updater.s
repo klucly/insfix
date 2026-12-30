@@ -8,8 +8,10 @@ upd_call:
     push ebp
     mov ebx, eax
     cld
-    # imp is ten pointers at esp+16. mode and the spam table sit in front.
-    sub esp, 56
+    # imp is ten imports and the revision pointer at esp+16. mode and the spam table sit in front.
+    sub esp, 60
+    lea_va eax, track_revision
+    mov [esp + 56], eax
     .include "upd_stores.inc"
     lea eax, [esp + 16]
     mov [esp], eax
@@ -23,7 +25,7 @@ upd_call:
 2:
     mov [esp + 12], eax
     call upd_go
-    add esp, 56
+    add esp, 60
     pop ebp
     pop edi
     pop esi
@@ -114,6 +116,8 @@ upd_click:
     cmp byte ptr [ebx + upd_busy - vars], 0
     jne uc_out
     mov byte ptr [ebx + upd_busy - vars], 1
+    mov eax, [ebx + track_revision - vars]
+    mov [ebx + clicked_revision - vars], eax
     lea_va eax, upd_worker
     call upd_kick
     test eax, eax

@@ -79,7 +79,8 @@ header {
 	border-color: rgb(242, 235, 216);
 }
 #btn-update {
-	width: 6em;
+	min-width: 6em;
+	width: auto;
 	margin-right: 0;
 	padding: 0;
 	text-align: center;
@@ -112,6 +113,10 @@ header {
 	to { transform: rotate(359deg); }
 }
 #ver {
+	max-width: 220px;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 	display: inline-block;
 	height: 36px;
 	margin-right: 8px;
@@ -626,6 +631,11 @@ header {
 		if (st === "busy") {
 			label = "Updating";
 			disabled = true;
+		} else if (st === "no_preview") {
+			label = "No prereleases available";
+			disabled = true;
+		} else if (st === "limited") {
+			label = "Retry prerelease";
 		} else if (st === "same") {
 			label = "Up to date";
 			disabled = true;
@@ -643,9 +653,25 @@ header {
 			label = "Unreachable";
 			disabled = true;
 		}
+		var installed = window.INSTALLED_LABEL || window.PATCH_LABEL || "";
+		var track = window.UPDATE_TRACK || "Release";
+		var experimental = installed.indexOf("-pre.") !== -1;
+		var text = window.PATCH_LABEL || "";
+		if (track === "Prerelease" || experimental) {
+			if (text === installed) text = "Installed " + installed;
+			else text = (text.indexOf("-pre.") !== -1 ? "Prerelease" : "Release") + " · " + text;
+		}
+		if (experimental && track === "Release" && st === "same") {
+			label = "Awaiting release";
+		}
 		paintButton(btn, label, href, disabled);
-		if (window.PATCH_LABEL && vcur !== window.PATCH_LABEL) setText(ver, window.PATCH_LABEL);
-		var display = (st === "same" || st === "down") ? "none" : "";
+		if (vcur !== text) setText(ver, text);
+		var title = "Installed " + installed + " (build " + window.PATCH_VER + "). " + track + " selected.";
+		if (experimental && track === "Release" && st === "same") {
+			title += " Waiting for the next higher release.";
+		}
+		if (ver.title !== title) ver.title = title;
+		var display = (st === "same" || st === "down") && track === "Release" && !experimental ? "none" : "";
 		if (ver.style.display !== display) ver.style.display = display;
 	}
 

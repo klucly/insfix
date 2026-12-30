@@ -8,14 +8,17 @@ struct upd_host {
     /* Fresh zero-filled storage, released by the matching callback. */
     void *(*alloc)(void *ctx, unsigned n);
     void (*release)(void *ctx, void *p);
-    /* Copy the whole body. Fail if it does not fit in cap. *out is the size. */
+    /* Copy the whole body. Fail if it does not fit in cap. *out is the size.
+       Return 404 for a missing endpoint and -1 for other failures. */
     int (*fetch)(void *ctx, const char *url, unsigned char *dst, unsigned cap, unsigned *out);
     int (*write_file)(void *ctx, const unsigned short *path, const void *data, unsigned n);
     /* Replace `to` when it already exists. `from` is the existing file. */
     int (*move_file)(void *ctx, const unsigned short *from, const unsigned short *to);
     int (*delete_file)(void *ctx, const unsigned short *path);
     /* Start InsFix.exe beside the game and wait there for this process. */
-    int (*launch)(void *ctx);
+    /* With n == 0, return 1 only for a missing/invalid executable. A retry
+       can supply the verified image of the installed helper for repair. */
+    int (*launch)(void *ctx, const unsigned char *image, unsigned n);
     /* Optional. Write a dev server base URL (http://host:port, no path).
        0 on success. NULL skips the search. */
     int (*discover)(void *ctx, char *url, unsigned cap);
@@ -26,6 +29,10 @@ struct upd_host {
        NULL skips the spam-list cache. *out is the size. */
     int (*read_file)(void *ctx, const unsigned short *path, unsigned char *dst,
                      unsigned cap, unsigned *out);
+    /* Read the exact track setting or the installed receipt outside the game assets. */
+    int (*read_state)(void *ctx, int receipt, unsigned char *dst, unsigned cap, unsigned *out);
+    /* Two aligned words. Current revision and the revision at Update click. */
+    const unsigned *track_revision;
 };
 
 /* The WinHTTP and discovery adapters consume the outputs only on success.

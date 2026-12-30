@@ -1,5 +1,7 @@
 //! Journal only the union of the old and new inventories. Snapshots live on
 //! disk so neither an archive nor all installed files need to fit in memory.
+pub use crate::helper::check_path;
+use crate::helper::promote_helper;
 use crate::{
     bundle::{Envelope, Release, hash, read},
     delta,
@@ -10,7 +12,7 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{self, ErrorKind, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 use tempfile::{NamedTempFile, TempDir};
@@ -22,30 +24,6 @@ pub struct Game {
     root: PathBuf,
     state: PathBuf,
     _lock: File,
-}
-
-pub fn check_path(root: &Path, relative: &str) -> Result<PathBuf> {
-    let mut path = root.to_owned();
-    for component in Path::new(relative).components() {
-        path.push(component);
-        match path.symlink_metadata() {
-            Ok(meta) => {
-                ensure!(!meta.is_symlink(), "linked path {}", path.display());
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    ensure!(
-                        meta.file_attributes() & 0x400 == 0,
-                        "reparse point {}",
-                        path.display()
-                    );
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => break,
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(root.join(relative))
 }
 
 fn store(path: &Path, data: &[u8]) -> Result<()> {
@@ -70,21 +48,6 @@ fn replace(src: &Path, dst: &Path, dir: &Path) -> Result<()> {
     let mut file = NamedTempFile::new_in(dir)?;
     io::copy(&mut File::open(src)?, &mut file)?;
     file.as_file().sync_all()?;
-    file.persist(dst)
-        .with_context(|| format!("replacing {}", dst.display()))?;
-    Ok(())
-}
-
-// Only promote bytes that the next launch can recover from its installed
-// receipt. Verify the temporary copy before touching the working executable.
-fn promote_helper(image: &[u8], dst: &Path, dir: &Path) -> Result<()> {
-    let mut file = NamedTempFile::new_in(dir)?;
-    file.write_all(image)?;
-    file.as_file().sync_all()?;
-    ensure!(
-        read(file.path(), 32 << 20)? == image,
-        "updater copy differs from the signed image"
-    );
     file.persist(dst)
         .with_context(|| format!("replacing {}", dst.display()))?;
     Ok(())
@@ -381,7 +344,12 @@ impl Game {
                     image == read(exe, 32 << 20)?,
                     "installed release differs from the running updater"
                 );
-                promote_helper(&image, &check_path(&self.root, "InsFix.exe")?, &self.state)?;
+                promote_helper(
+                    &image,
+                    &check_path(&self.root, "InsFix.exe")?,
+                    &self.state,
+                    true,
+                )?;
             }
             self.rotate(&self.state.join("pending"), "previous")
         });
@@ -628,7 +596,7 @@ mod tests {
         let dir = setup();
         let dst = dir.path().join("InsFix.exe");
         fs::create_dir(&dst).unwrap();
-        assert!(promote_helper(b"image", &dst, dir.path()).is_err());
+        assert!(promote_helper(b"image", &dst, dir.path(), true).is_err());
         assert!(dst.is_dir());
     }
 

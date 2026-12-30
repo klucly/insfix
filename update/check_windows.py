@@ -17,9 +17,44 @@ __attribute__((dllimport,stdcall)) void *LoadLibraryExA(const char *,void *,unsi
 __attribute__((dllimport,stdcall)) void *GetProcAddress(void *,const char *);
 __attribute__((dllimport,stdcall)) int CloseHandle(void *);
 __attribute__((dllimport,stdcall)) void Sleep(unsigned);
-int main(void) {
-    struct win_ctx ctx = {.load=LoadLibraryExA,.proc=GetProcAddress,.close=CloseHandle};
-    if (w_launch(&ctx)) return 1;
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    void *k = LoadLibraryExA("kernel32.dll", 0, 0);
+    struct win_ctx ctx = {.load=LoadLibraryExA,.proc=GetProcAddress,.close=CloseHandle,.kernel=k,
+        .create=(pfn_CreateFileW)GetProcAddress(k, "CreateFileW"),
+        .write=(pfn_WriteFile)GetProcAddress(k, "WriteFile"),
+        .read=(pfn_ReadFile)GetProcAddress(k, "ReadFile"),
+        .move=(pfn_MoveFileExW)GetProcAddress(k, "MoveFileExW"),
+        .del=(pfn_DeleteFileW)GetProcAddress(k, "DeleteFileW")};
+    if (argc == 2 && atoi(argv[1]) != 9) {
+        int mode = atoi(argv[1]);
+        if (mode == 10) {
+            void *file = ctx.create(u"insurgency\\insfix-request.json", GENERIC_READ, 0, 0,
+                                    OPEN_EXISTING, FILE_NORMAL, 0);
+            if (bad_handle(file)) return 10;
+            int status = w_track(&ctx, 7);
+            ctx.close(file);
+            return status != -1 || w_track(&ctx, 6) != 1;
+        }
+        if (w_track(&ctx, mode)) return 4;
+        return w_track(&ctx, 6) != (mode == 8);
+    }
+    /* The portable client tests authenticate the bytes. Here exercise the
+       production Windows error handling and atomic write with the same PE. */
+    if (w_launch(&ctx, 0, 0) != 1) return 5;
+    FILE *saved = fopen("test-image", "rb");
+    if (!saved || fseek(saved, 0, SEEK_END)) return 6;
+    long len = ftell(saved);
+    rewind(saved);
+    unsigned char *image = malloc(len);
+    if (!image || fread(image, 1, len, saved) != (unsigned)len) return 7;
+    fclose(saved);
+    if (w_launch(&ctx, image, len)) return 8;
+    if (argc == 2) {
+        Sleep(500);
+        return w_track(&ctx, 7);
+    }
+    if (w_launch(&ctx, 0, 0)) return 9;
     Sleep(2000);
     if (fopen(".insfix/pending/hashes.json", "rb")) return 2;
     FILE *menu = fopen("insurgency/html/news_home.html", "rb");
@@ -51,6 +86,7 @@ def check(root, signers, pristine, expected):
 
     older = build(version - 1)
     successor = build(version)
+    (game / publish.RECOVERY).write_bytes((root / "target" / target / "release/recovery.exe").read_bytes())
     recovery = build(version + 1)
     if len({older, successor, recovery}) != 3:
         raise SystemExit("updater versions should be distinct")
@@ -83,7 +119,21 @@ def check(root, signers, pristine, expected):
     request(version - 1, {**expected, publish.HOME: b"!"}, older)
     wine("InsFix.exe", "update", "--request")
     before = receipt.read_bytes()
-    wine("InsFix.exe", "track", "prerelease")
+    (game / ".insfix/track.tmp").write_bytes(b"interrupted")
+    wine("insurgency.exe", "8")
+    request(version, expected, successor)
+    wine("insurgency.exe", "10")  # Locked request must keep the old selection.
+    wine("insurgency.exe", "7")
+    if list((game / "insurgency").glob("insfix-request.*")):
+        raise SystemExit("switching tracks did not cancel the request")
+    wine("insurgency.exe", "8")
+    request(version, expected, successor)
+    (game / "InsFix.exe").rename(game / "test-image")
+    wine("insurgency.exe", "9")  # Recover the missing helper, then cancel while it waits.
+    if (game / "InsFix.exe").read_bytes() != older or receipt.read_bytes() != before:
+        raise SystemExit("cancelled request changed the installed release")
+    wine("insurgency.exe", "8")
+    (game / "InsFix.exe").write_bytes(b"damaged PE image")
     request(version, expected, successor)
     wine("insurgency.exe")
     if (game / "InsFix.exe").read_bytes() != successor:
@@ -101,6 +151,20 @@ def check(root, signers, pristine, expected):
     after = receipt.read_bytes()
     if before == after or list((game / "insurgency").glob("insfix-request.*")):
         raise SystemExit("Windows handoff did not commit the new receipt and consume the request")
+    helper = game / "InsFix.exe"
+    helper.unlink()
+    wine(publish.RECOVERY, "--restore")
+    if helper.read_bytes() != successor or receipt.read_bytes() != after:
+        raise SystemExit("standalone recovery did not restore the signed updater")
+    helper.write_bytes(b"broken")
+    receipt.write_bytes(after[:-1])
+    if subprocess.run(["wine", publish.RECOVERY, "--restore", "--replace"], cwd=game,
+                      env=env, timeout=90).returncode == 0 or helper.read_bytes() != b"broken":
+        raise SystemExit("standalone recovery accepted a damaged receipt")
+    receipt.write_bytes(after)
+    wine(publish.RECOVERY, "--restore", "--replace")
+    if helper.read_bytes() != successor:
+        raise SystemExit("standalone recovery failed to replace damaged updater")
     for saved, menu in [(before, b"!"), (after, expected[publish.HOME])]:
         wine("InsFix.exe", "rollback")
         wine("InsFix.exe", "verify")

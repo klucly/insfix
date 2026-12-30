@@ -43,6 +43,10 @@ hook_gs_cmd:
     je hg_on
     cmp eax, 3
     je hg_spam
+    cmp eax, 5
+    je hg_track
+    cmp eax, 6
+    je hg_track
 hg_pass:
     pop ebp
     pop edi
@@ -59,6 +63,21 @@ hg_on:
     mov edx, 1
 hg_set:
     call opt_set
+    jmp hg_done
+hg_track:
+    mov esi, ecx
+    add eax, 2
+    call upd_call
+    cmp eax, -1
+    je hg_restore
+    # A fresh boot check runs on the next idle menu tick. An older
+    # worker may still be finishing a fetch for the previous selection.
+    lea_va eax, track_revision
+    lock inc dword ptr [eax]
+    lea_va eax, upd_boot
+    mov byte ptr [eax], 0
+hg_restore:
+    call track_row
     jmp hg_done
 hg_spam:
     call opt_flip
@@ -152,8 +171,34 @@ hook_gs_sync:
     call FINDCHILD
     call opt_rows
     pop esi
+    call track_row
     call 0x1020abb0
     jmp 0x1021107e
+
+# esi is the GameSettings page. Read back even after a failed write.
+track_row:
+    push 1
+    lea_va eax, s_track_row
+    push eax
+    mov ecx, esi
+    call FINDCHILD
+    test eax, eax
+    jz or_ret
+    cmp dword ptr [eax + 0x270], 2
+    jne or_ret
+    push ebx
+    push esi
+    push edi
+    mov ebx, eax
+    mov eax, 6
+    call upd_call
+    cmp eax, 1
+    je tr_preview
+    lea_va eax, s_release
+    jmp or_set
+tr_preview:
+    lea_va eax, s_preview
+    jmp or_set
 
 .globl hook_opt
 hook_opt:

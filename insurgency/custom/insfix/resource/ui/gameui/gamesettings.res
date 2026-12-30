@@ -50,6 +50,7 @@
 		"enabled"				"1"
 		"tabPosition"			"1"
 		"wrap"					"1"
+		"navUp"					"btnInsFixTrack"
 		"navDown"				"btnGameInstructor"
 		"labelText"				"#GameUI_Console"
 		"style"					"DialogListButton"
@@ -258,9 +259,9 @@
 		ControlName				Label
 		proportionalToParent	1
 		xpos					0
-		ypos					232
+		ypos					226
 		wide					f
-		tall					30
+		tall					26
 
 		labelText				"InsFix"
 		textAlignment			west
@@ -275,7 +276,7 @@
 		ControlName				Label
 		fieldName				"LblSpamHint"
 		xpos					0
-		ypos					262
+		ypos					252
 		"wide"					"462"	[$WIN32WIDE]
 		"wide"					"400"	[!$WIN32WIDE]
 		tall					24
@@ -294,7 +295,7 @@
 		"ControlName"			"HybridButton"
 		"fieldName"				"btnHideSpam"
 		"xpos"					"0"
-		"ypos"					"290"
+		"ypos"					"280"
 		"wide"					"462"	[$WIN32WIDE]
 
 		//Non-Widescreen
@@ -306,13 +307,40 @@
 		"wrap"					"1"
 		"tabPosition"			"0"
 		"navUp"					"btnRadialControl"
-		"navDown"				"btnConsole"
+		"navDown"				"btnInsFixTrack"
 		"labelText"				"Hide spam servers"
 		"style"					"DialogListButton"
 		"list"
 		{
 			"#GameUI_Disable"		"SpamOff"
 			"#GameUI_Enable"		"SpamOn"
+		}
+	}
+
+	"btnInsFixTrack"
+	{
+		"ControlName"			"HybridButton"
+		"fieldName"				"btnInsFixTrack"
+		"xpos"					"0"
+		"ypos"					"308"
+		"wide"					"462"	[$WIN32WIDE]
+
+		//Non-Widescreen
+		"wide"					"400"	[!$WIN32WIDE]
+
+		"tall"					"24"
+		"visible"				"1"
+		"enabled"				"1"
+		"wrap"					"1"
+		"tabPosition"			"0"
+		"navUp"					"btnHideSpam"
+		"navDown"				"btnConsole"
+		"labelText"				"Update track"
+		"style"					"DialogListButton"
+		"list"
+		{
+			"Release"		"InsFixRelease"
+			"Prerelease"		"InsFixPrerelease"
 		}
 	}
 } 

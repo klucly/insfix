@@ -2,18 +2,21 @@
   "inputs": {
     "LICENSE": "db75ee8656fd35670e466a161139f725ef216ea9d9562422607559d47b1af3d6",
     "THIRD_PARTY_NOTICES.txt": "197af2e16eb1d5582d3985899e936b0d98ae18aaeaee230dda3c1f3cd2d1f264",
-    "generated/upd_embed.h": "2e84d1da5d01251008916c4a121a379550f3088af815d009e7ee117891a03c67",
+    "generated/upd_embed.h": "939447c61ab4a7dcaee8947538fddcf7bcdc9b356ccdd6e8727fd16d433f2d0f",
     "updater/.cargo/config.toml": "b85798549cb013873d37c8ac8beca310e96ded2df6b3e8a85d7478b3df1896f4",
     "updater/Cargo.lock": "5c9cfc11cb72d1ed8e2883299d746c6fbcd572bc63f923efd0eb5a12f42b817a",
     "updater/Cargo.toml": "1820fd0c52adddebd9ead6132301add060a18f5a62e71eb35993005cc736a6e5",
     "updater/build.rs": "356e8669fd7c97ab43fb779aa116a66aaeafd8b987122b998f9ee13bde259716",
     "updater/legacy-paths.txt": "4fbd0851492e6aa0d7beaaa6fc1c6e5591fb7b688488841d3d1c8afaf4781bbf",
+    "updater/src/bin/recovery.rs": "c0416440607756af86af84bc02b9ec205ec40d9bd6f22ee4f96c5806cb3bd019",
     "updater/src/bundle.rs": "db7ecfdf097e31a8e484e443a2a02145963f0417f89b57d03878146dc0c9f239",
     "updater/src/delta.rs": "79ab3a38d7ab1dd9d9f8c3f898431c872fbc2269c3f8a6a3de9c4585bfbf799d",
-    "updater/src/install.rs": "346f7fb74365161d381d44f5890bffaa687ccaf6ffb3ade87c9734a7e2b88eef",
+    "updater/src/helper.rs": "fefc852050ac3d5cc9bf97b9b0cd4ba80ab4b7feeaebfe81e960b018d8050511",
+    "updater/src/install.rs": "2d5082a1833bf9519494b033905e844d5cf9a17b402c253148304f83cf68c98a",
     "updater/src/layout.rs": "d0b096e3b3586319275d8b676313b8f34468f2d0389944802f2ec6f1f0e4d93a",
-    "updater/src/main.rs": "b55f4bea64504531474f3bfa070036f0711534ed29711ecce46e96da27cea9e8",
-    "updater/src/windows.rs": "ed5c92cf8f6316dec7d8c1ce257791e379d57d753d7a05a8753db118e538a9b6"
+    "updater/src/main.rs": "5794075de23af329e0bbb653b56c9077a62969965a5df1e147dce65a83c491af",
+    "updater/src/process.rs": "1e2ccf4659a2c36c00dff137c3c70c93492d8aaf2d37f2736139297074208cc9",
+    "updater/src/windows.rs": "7ba6712a92adf5502498c749ff632e10c467088f156d541cb44e03bc6a26a388"
   },
   "tools": {
     "cargo": "cargo 1.92.0 (344c4567c 2025-10-21)",

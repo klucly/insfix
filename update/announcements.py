@@ -17,10 +17,10 @@ def history_hash():
     return hashlib.sha256(common.canonical_news(common.load_news())).hexdigest()
 
 
-def prepare(root, destination, data, credentials):
+def prepare(root, destination, data, credentials, *, previous=None):
     common.news_header(data)  # Check representability before asking for a signature.
     plan = json.dumps(dict(destination=destination, key_set=credentials,
-                           source=history_hash(), repository=common.GITHUB_REPO),
+                           source=history_hash(), previous=previous, repository=common.GITHUB_REPO),
                       sort_keys=True).encode()
     dest = root / hashlib.sha256(plan + data).hexdigest()
     if not dest.exists():
@@ -47,7 +47,7 @@ def load(folder, credentials):
     # The second value permits an idempotent retry after promotion.
     if history_hash() not in (info["source"], hashlib.sha256(data).hexdigest()):
         raise SystemExit("news history changed since preparation")
-    return info["destination"], data
+    return info["destination"], data, info.get("previous") or info["source"]
 
 
 def dev_generation(files, keys):
@@ -130,3 +130,18 @@ def upload(files, api, token, *, branch_name=common.NEWS_BRANCH, check_previous=
     if result["ref"] != ref or result["object"]["sha"] != sha:
         raise SystemExit(f"could not confirm the {topic} branch")
     print(f"GitHub {topic} published at {sha}")
+
+def check_remote(source, desired, api, token):
+    """Under the publication lock, allow the starting feed or an exact retry."""
+    base = f"https://api.github.com/repos/{common.GITHUB_REPO}"
+    branch = "heads/" + common.NEWS_BRANCH
+    refs = api("GET", base + "/git/matching-refs/" + branch, token)
+    head = next((r["object"]["sha"] for r in refs if r["ref"] == "refs/" + branch), None)
+    if head:
+        response = api("GET", base + "/contents/news.json?ref=" + head, token)
+        # Larger files can be represented by a pointer in Contents.
+        if response.get("encoding") == "none":
+            response = api("GET", base + "/git/blobs/" + response["sha"], token)
+        data = base64.b64decode(response["content"])
+        if data != desired and hashlib.sha256(data).hexdigest() != source:
+            raise SystemExit("remote announcements changed, synchronize news before publishing")

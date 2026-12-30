@@ -1,6 +1,13 @@
 //! Signed release metadata for the in-game offer and download.
 use core::ffi::CStr;
 
+#[derive(Clone, Copy)]
+pub(super) enum Feed {
+    Lan,
+    Release,
+    Preview,
+}
+
 pub(super) struct Manifest {
     pub version: u32,
     pub message_len: usize,
@@ -60,7 +67,7 @@ fn url_ok(url: &[u8]) -> bool {
 }
 
 impl Manifest {
-    pub fn parse(bytes: &[u8]) -> Option<Self> {
+    pub fn parse(bytes: &[u8], feed: Feed) -> Option<Self> {
         if bytes.len() > 4096 {
             return None;
         }
@@ -86,8 +93,37 @@ impl Manifest {
         input = input.strip_prefix(b",\"url\":\"")?;
         let address = field(&mut input, b'"')?;
         let mut url = [0; 180];
-        if input != b"}"
-            || address.len() >= url.len()
+        let channel = decimal(super::embedded(9).to_bytes())?;
+        if version < channel {
+            return None;
+        }
+        if matches!(feed, Feed::Preview) {
+            let generation = decimal(
+                input
+                    .strip_prefix(b",\"track\":\"prerelease\",\"generation\":")?
+                    .strip_suffix(b"}")?,
+            )?;
+            if generation != channel || version <= generation {
+                return None;
+            }
+        } else if input != b"}" {
+            return None;
+        }
+        if !matches!(feed, Feed::Lan) {
+            let mut expected = crate::buffer::Writer {
+                bytes: &mut url,
+                n: 0,
+            };
+            expected.extend(super::embedded(10).to_bytes())?;
+            expected.number(version)?;
+            expected.put(b'/')?;
+            expected.number(version)?;
+            expected.extend(b".zip")?;
+            if expected.written()? != address {
+                return None;
+            }
+        }
+        if address.len() >= url.len()
             || address.iter().any(|&c| c < 33 || c == b'\\')
             || !url_ok(address)
         {

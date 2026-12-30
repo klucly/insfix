@@ -1,5 +1,6 @@
 """Offline producer-to-client and interrupted promotion tests."""
 import base64
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -21,12 +22,14 @@ import helper_review
 import client_check
 import pipeline
 import prerelease
+import publication_lock
 import publish
 import notices
 import selftest
 import serve
 import sign_manifest
 import transitions
+from test_hotfix import HotfixTest  # Include provenance checks in the offline release suite.
 
 
 class PublicBuildTest(unittest.TestCase):
@@ -157,12 +160,18 @@ class ReleaseTest(unittest.TestCase):
         self.change(helper_review, "tools", lambda: reviewed["tools"])
         self.change(helper_review, "sources", lambda: reviewed["inputs"])
         self.change(common, "UPDATE", self.root)
+        # Replay the fixture release at v48, one before the production floor.
+        self.change(prerelease, "BASE_BUILD", 47)
+        self.change(prerelease, "published_builds", lambda: set(range(47, self.version)))
         self.change(common, "NEWS_FILE", self.root / "news.json")
         self.change(common, "load_fido_keys", lambda: self.keys)
         self.change(common, "key_history", lambda: [])
+        self.change(pipeline, "public_lock", nullcontext)
+        self.change(pipeline, "check_remote_news", lambda *args: None)
         self.change(pipeline, "build_full", lambda folder: None)
-        self.change(pipeline, "require_release_commit", lambda path: None)
+        self.change(pipeline, "require_release_commit", lambda path, **kwargs: None)
         self.change(pipeline, "_git", lambda *args: "a" * 40)
+        self.change(publish, "recovery_image", lambda blob: b"MZrecovery")
         self.change(publish, "build_archive", lambda folder: self.blob)
         self.change(sign_manifest, "sign", self.sign)
         self.notes = self.root / "changes.txt"
@@ -293,9 +302,79 @@ class ReleaseTest(unittest.TestCase):
         self.assertFalse(common.NEWS_FILE.with_suffix(".json.new").exists())
         self.assertEqual(self.calls, 3)
 
+    def test_remote_publication_lock(self):
+        commits = {}
+        head = None
+
+        def api(method, url, token, payload=None):
+            nonlocal head
+            path = url.split("/git/")[1]
+            if path.startswith("matching-refs/"):
+                return [{"ref": publication_lock.REF, "object": {"sha": head}}] if head else []
+            if path.startswith("commits/"):
+                return commits[path.split("/")[1]]
+            if path == "trees":
+                return {"sha": "tree"}
+            if path == "commits":
+                sha = hashlib.sha1(payload["message"].encode()).hexdigest()
+                commits[sha] = payload
+                return {"sha": sha}
+            self.assertFalse(payload.get("force"))
+            sha = payload["sha"]
+            if commits[sha]["parents"] != ([head] if head else []):
+                raise OSError("non-fast-forward")
+            head = sha
+            return {"ref": publication_lock.REF, "object": {"sha": sha}}
+
+        a, b = [publication_lock.Lock(api, "token") for _ in range(2)]
+        with self.assertRaisesRegex(OSError, "upload"):
+            with a.hold():
+                with self.assertRaisesRegex(SystemExit, "locked"):
+                    with b.hold():
+                        self.fail()
+                raise OSError("upload")
+        prior = head
+        with b.hold():
+            with self.assertRaisesRegex(OSError, "non-fast-forward"):
+                a.advance(prior, "busy")
+            with self.assertRaisesRegex(SystemExit, "changed"):
+                a.unlock(prior)
+        self.assertEqual(a.head()[1], "free")
+        stranded = a.advance(head, "busy")
+        b.unlock(stranded)
+        self.assertEqual(a.head()[1], "free")
+
+    def test_build_number_guard(self):
+        self.change(prerelease, "BASE_BUILD", 48)
+        with patch.object(prerelease, "published_builds", return_value={47}):
+            with self.assertRaisesRegex(SystemExit, "fetch release tags"):
+                prerelease.check_number(48)
+        with patch.object(prerelease, "published_builds", return_value=set()):
+            with self.assertRaisesRegex(SystemExit, "fetch release tags"):
+                prerelease.check_number(1)
+        with patch.object(prerelease, "published_builds", return_value={48, 49999}):
+            with self.assertRaisesRegex(SystemExit, "gap"):
+                prerelease.check_number(50000)
+        self.change(prerelease, "published_builds", lambda: {47, 48})
+        with self.assertRaisesRegex(SystemExit, "missing build reservation"):
+            prerelease.reserve("all", 49, self.blob, write=False, required=True)
+        with self.assertRaisesRegex(SystemExit, "already exists"):
+            prerelease.check_number(48)
+        with self.assertRaisesRegex(SystemExit, "jump"):
+            prerelease.reserve("dev", 490, self.blob, write=True)
+        self.assertFalse((self.root / "generations/builds/490").exists())
+        prerelease.reserve("dev", 49, self.blob, write=True)
+        prerelease.reserve("all", 49, self.blob, write=True)
+        prerelease.reserve("prerelease", 50, self.blob, write=True)
+        for n in (49, 52, 0xffffffff):
+            with self.assertRaises(SystemExit):
+                prerelease.check_number(n)
+        prerelease.check_number(51)
+
     def test_preview_pipeline(self):
         with self.assertRaisesRegex(SystemExit, "label"):
             pipeline.prepare("prerelease", self.notes)
+        self.change(prerelease, "published_builds", lambda: set(range(47, self.version + 1)))
         self.change(common, "read_version", lambda: (self.version + 1, "1.2-pre.1"))
         for mode in ("dev", "all"):
             with self.assertRaisesRegex(SystemExit, "prerelease mode"):
@@ -380,6 +459,78 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("Selected release. Installed none", run("track"))
 
     @patch.dict(os.environ, GH_TOKEN="dummy")
+    def test_hotfix_pipeline(self):
+        pin = dict(tag="v47", commit="b" * 40)
+        with (patch.object(pipeline, "require_release_commit") as commit,
+              patch.object(pipeline.hotfix, "pin", return_value=pin) as source,
+              patch.object(pipeline, "upload_github") as upload,
+              patch.object(pipeline, "upload_news") as news,
+              patch.object(pipeline, "public_lock", return_value=nullcontext()) as lock):
+            pipeline.prepare("hotfix", self.notes, base="v47")
+            pipeline.sign_stage("fake")
+            self.assertEqual(self.calls, 3)
+            pipeline.promote()
+            self.assertEqual(source.call_args.args[0], "v47")
+            self.assertEqual(commit.call_args.kwargs["branch"], "hotfix")
+            self.assertTrue(commit.call_args_list[0].kwargs["preparing"])
+            self.assertFalse(commit.call_args.kwargs["preparing"])
+            self.assertEqual(upload.call_args.args[0]["hotfix"], pin)
+            self.assertIn(publish.RECOVERY, upload.call_args.args[1])
+            news.assert_called_once()
+            lock.assert_called_once()
+            self.assertEqual(pipeline.status()["local_dev"]["version"], self.version)
+
+    @patch.dict(os.environ, GH_TOKEN="dummy")
+    def test_hotfix_promotion_and_retry(self):
+        base = "b" * 40
+        head = "a" * 40
+        info = dict(mode="hotfix", version=52, label="Stable fix", changes="restore", commit=head,
+                    hotfix=dict(tag="v49", commit=base))
+        previous = dict(id=1, tag_name="v49", draft=False, prerelease=False)
+        release = {}
+        assets = []
+        published = False
+        def api(method, url, token, payload=None, body=None, **kwargs):
+            nonlocal published
+            path = urlsplit(url).path
+            if path.endswith("/git/ref/heads/hotfix"):
+                return {"object": {"sha": "d" * 40 if published else head}}
+            if path.endswith("/releases/tags/v49"):
+                return previous
+            if path.endswith("/latest"):
+                return release if published else previous
+            if "/contents/" in path:
+                return {"content": base64.b64encode(helper_review.BASELINE.read_bytes())}
+            if "/matching-refs/" in path:
+                return []
+            if "/git/ref/" in path:
+                return {"object": {"type": "commit", "sha": base if path.endswith("/v49") else head}}
+            if path.endswith("/releases"):
+                if method == "GET":
+                    return [previous] + ([release] if release else [])
+                self.assertFalse(release)
+                self.assertTrue(payload["draft"] and not payload["prerelease"])
+                release.update(payload, id=2)
+                return release
+            if path.endswith("/assets"):
+                if method == "GET":
+                    return assets
+                assets.append(dict(name="52.zip", state="uploaded", size=len(body),
+                                   digest="sha256:" + hashlib.sha256(body).hexdigest()))
+                return {}
+            self.assertFalse(published)
+            self.assertEqual(payload, {"draft": False, "prerelease": False, "make_latest": "true"})
+            published = True
+            release.update(payload)
+            raise OSError("lost publication response")
+
+        with self.assertRaisesRegex(OSError, "lost publication"):
+            pipeline.upload_github(info, {"52.zip": self.blob}, api)
+        pipeline.upload_github(info, {"52.zip": self.blob}, api)
+        self.assertTrue(published)
+        self.assertEqual(len(assets), 1)
+
+    @patch.dict(os.environ, GH_TOKEN="dummy")
     def test_github_preview_flags(self):
         info = dict(mode="prerelease", version=50, label="test-pre.1", changes="test", commit="a" * 40)
         latest = dict(id=1, tag_name="v49", draft=False, prerelease=False)
@@ -433,6 +584,13 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.calls, 3)
         _, outputs = pipeline.verified()
         dev, github = outputs["dev"], outputs["github"]
+        self.assertEqual(github[publish.RECOVERY], b"MZrecovery")
+        self.assertNotIn(publish.RECOVERY, dev)
+        image = pipeline.stage() / publish.RECOVERY
+        image.write_bytes(b"tampered")
+        with self.assertRaisesRegex(SystemExit, "recovery image"):
+            pipeline.load_stage()
+        image.write_bytes(github[publish.RECOVERY])
         self.assertEqual(dev[notices.NAME], notices.checked())
         self.assertEqual(github[notices.NAME], dev[notices.NAME])
         self.assertEqual(dev["news.json.insig"], github["news.json.insig"])
@@ -563,6 +721,7 @@ class ReleaseTest(unittest.TestCase):
 
         self.change(common, "key_history", lambda: history)
         self.change(common, "load_fido_keys", lambda: current)
+        self.change(prerelease, "published_builds", lambda: {47})
         self.change(common, "read_version", lambda: (48, "Bridge"))
         self.signers = [c, c]
         pipeline.prepare("dev")
@@ -575,6 +734,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual((transition / "g0-manifest.json").read_bytes(),
                          (transition / "g48-manifest.json").read_bytes())
 
+        self.change(prerelease, "published_builds", lambda: {48, 49, 50, 51})
         self.change(common, "read_version", lambda: (52, "Current"))
         self.signers = [c, c]
         self.blob = publish.archive({**self.payload, publish.HOME: b"current"}, self.originals, self.helper)
@@ -611,12 +771,50 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("Build 48 installed", run(bridge, "update", "--request", ok=False))
         run(bridge, "verify")
         self.assertEqual((game / publish.HOME).read_bytes(), self.payload[publish.HOME])
+        # After the bridge, both the client and helper use generation 48.
+        (inner / "insfix.dev").unlink(missing_ok=True)
+        next_client = self.root / "bridge-client"
+        client_check.compile_client(next_client, current, 48, history)
+        latest = selftest.release_dir(www)
+        optional = www / common.GITHUB_REPO / "refs/heads" / common.PRERELEASE_BRANCH
+        optional.mkdir(parents=True)
+        def feed(folder, n, label, generation=None):
+            data = common.canonical_manifest(n, label, len(self.blob), hashlib.sha256(self.blob).hexdigest(),
+                                             common.github_zip_url(n), generation=generation)
+            (folder / "g48-manifest.json").write_bytes(data)
+            (folder / "g48-manifest.json.insig").write_bytes(self.sign(data, "fake"))
+            archive = selftest.github_zip_path(www, n)
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            archive.write_bytes(self.blob)
+        feed(latest, 52, "Current")
+        feed(optional, 53, "Test-pre.1", 48)
+        run(bridge, "track", "prerelease")
+        subprocess.run([next_client, "check", inner, www, "queued", "1", "1", "Test-pre.1"], check=True)
+        run(bridge, "update", "--request")
+        run(bridge, "track", "release")
+        run(bridge, "verify")
+        feed(latest, 54, "Stable")
+        subprocess.run([next_client, "check", inner, www, "queued", "1", "1", "Stable"], check=True)
+        run(bridge, "update", "--request")
+        run(bridge, "verify")
         receipt = game / ".insfix/installed"
         receipt.write_bytes(len(msg).to_bytes(4, "little") + msg + bad + self.blob)
         self.assertIn("unknown release signer", run(bridge, "verify", ok=False))
         (transitions.archive("dev", 48) / "manifest.json.insig").write_bytes(bad)
         with self.assertRaises(SystemExit):
             pipeline.load_stage()
+
+    def test_explicit_news_edit_preserves_remote_base(self):
+        previous = common.news_with_changes("Old", "remove this")
+        edited = common.canonical_news([])
+        common.NEWS_FILE.write_bytes(edited)
+        with patch.object(pipeline, "_git", return_value=previous.decode()):
+            pipeline.news_command(["github"])
+        pipeline.news_command(["sign", "fake"])
+        with patch.object(pipeline, "check_remote_news") as check, patch.object(pipeline, "upload_news"):
+            pipeline.news_command(["promote"])
+            self.assertEqual(check.call_args.args[0], hashlib.sha256(previous).hexdigest())
+            self.assertEqual(check.call_args.args[1]["news.json"], edited)
 
     def test_news_stage_guards(self):
         pipeline.news_command(["github", "Notice", self.notes])
@@ -1117,6 +1315,8 @@ class ReleaseTest(unittest.TestCase):
         def api(method, url, token, payload=None, body=None, **kwargs):
             nonlocal interrupted
             path = urlsplit(url).path
+            if path.endswith("/git/ref/heads/dev"):
+                return {"object": {"sha": remote}}
             if "matching-refs" in path:
                 return []
             if path.endswith("/releases"):
@@ -1140,6 +1340,11 @@ class ReleaseTest(unittest.TestCase):
             state.update(payload)
             return state
 
+        remote = "b" * 40
+        with self.assertRaisesRegex(SystemExit, "remote dev branch moved"):
+            pipeline.upload_github(info, files, api)
+        self.assertFalse(state)
+        remote = info["commit"]
         with self.assertRaises(OSError):
             pipeline.upload_github(info, files, api)
         self.assertTrue(state["draft"])
@@ -1147,6 +1352,7 @@ class ReleaseTest(unittest.TestCase):
             pipeline.upload_github(info, dict(files, **{"news.json": b"other"}), api)
         pipeline.upload_github(info, files, api)
         self.assertFalse(state["draft"])
+        remote = "b" * 40
         pipeline.upload_github(info, files, api)
         self.assertEqual(len(assets), 2)
 

@@ -45,6 +45,12 @@ impl File {
     }
 }
 
+pub(super) fn cancel(host: &Host) {
+    let _ = host.delete(br"\insfix-request.json");
+    let _ = host.delete(br"\insfix-request.json.insig");
+    let _ = host.delete(br"\insfix-request.zip");
+}
+
 pub(super) fn download(host: &Host, manifest: &Manifest, signed: &[u8]) -> Option<()> {
     // Keep small downloads in the existing WinHTTP worker. Large signed
     // offers go directly to the disk-streaming helper after the game exits.

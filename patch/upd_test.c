@@ -167,6 +167,7 @@ struct fake {
     int writes;
     int fetches;
     int zip_fetches;
+    unsigned revision[2];
     int saw_busy;
     char busy_label[96];
 };
@@ -256,10 +257,14 @@ static int f_fetch(void *ctx, const char *url, unsigned char *dst, unsigned cap,
     FILE *fp;
     long sz;
     f->fetches++;
-    if (!url_is_meta(url)) f->zip_fetches++;
+    if (!url_is_meta(url)) {
+        f->zip_fetches++;
+        if (getenv("INSFIX_TEST_SWITCH_TWICE")) f->revision[0] += 2;
+    }
     if (url_path(f, url, path, sizeof path) != 0) return -1;
+    if (getenv("INSFIX_TEST_PREVIEW_OFFLINE") && strstr(url, "/insfix-prerelease/")) return -1;
     fp = fopen(path, "rb");
-    if (!fp) return -1;
+    if (!fp) return errno == ENOENT ? 404 : -1;
     if (fseek(fp, 0, SEEK_END) != 0) {
         fclose(fp);
         return -1;
@@ -344,8 +349,18 @@ static int f_delete(void *ctx, const unsigned short *path) {
     return 0;
 }
 
-static int f_launch(void *ctx) {
-    (void)ctx;
+static int f_launch(void *ctx, const unsigned char *image, unsigned n) {
+    struct fake *f = ctx;
+    if (getenv("INSFIX_TEST_RECOVER")) {
+        if (!n) return 1;
+        char path[700];
+        snprintf(path, sizeof path, "%s/restored.exe", f->game);
+        FILE *out = fopen(path, "wb");
+        if (!out) return -1;
+        int ok = fwrite(image, 1, n, out) == n;
+        fclose(out);
+        return ok ? 0 : -1;
+    }
     return getenv("INSFIX_TEST_NO_HELPER") ? -1 : 0;
 }
 
@@ -367,6 +382,15 @@ static int f_read(void *ctx, const unsigned short *wpath, unsigned char *dst,
     if (extra != EOF) return -1;
     *out = (unsigned)n;
     return 0;
+}
+
+static int f_state(void *ctx, int receipt, unsigned char *dst, unsigned cap, unsigned *out) {
+    struct fake *f = ctx;
+    char path[700];
+    unsigned short wide[700];
+    snprintf(path, sizeof path, "%s/../.insfix/%s", f->game, receipt ? "installed" : "track");
+    put_wide(wide, path);
+    return f_read(ctx, wide, dst, cap, out);
 }
 
 static int read_status(const char *game, char *state, size_t cap, const char *want_label) {
@@ -422,6 +446,9 @@ static int run_mode(int full, const char *game, const char *www, const char *wan
     host.move_file = f_move;
     host.delete_file = f_delete;
     host.launch = f_launch;
+    host.read_state = f_state;
+    host.track_revision = fake.revision;
+    if (getenv("INSFIX_TEST_DELAYED")) fake.revision[0]++;
     host.discover = f_discover;
     host.ctx = &fake;
     host.game = game_w;
@@ -447,7 +474,7 @@ static int run_mode(int full, const char *game, const char *www, const char *wan
         fprintf(stderr, "boot wrote busy\n");
         return 1;
     }
-    if (full && want_zip > 0) {
+    if (full && want_zip > 0 && !getenv("INSFIX_TEST_SWITCH_TWICE")) {
         const char *expect = want_label ? want_label : UPD_LABEL;
         if (strcmp(fake.busy_label, expect) != 0) {
             fprintf(stderr, "busy label \"%s\", wanted \"%s\"\n", fake.busy_label, expect);

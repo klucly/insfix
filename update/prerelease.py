@@ -3,12 +3,16 @@ import base64
 import hashlib
 import json
 import re
+import subprocess
 import urllib.request
 
 import announcements
 import common
 import helper_review
 import publish
+
+# Last public build before reservations were introduced.
+BASE_BUILD = 48
 
 
 def validate(mode, version, label):
@@ -23,17 +27,50 @@ def validate(mode, version, label):
         raise SystemExit("prerelease labels require prerelease mode")
 
 
-def reserve(mode, version, blob, *, write):
+def published_builds():
+    tags = subprocess.check_output(["git", "-C", str(common.ROOT), "tag", "--list", "v*"], text=True)
+    return {int(t[1:]) for t in tags.splitlines() if re.fullmatch(r"v[1-9][0-9]*", t)}
+
+
+def high_water():
+    generations = common.UPDATE / "generations"
+    reserved = {int(p.name) for p in (generations / "builds").glob("*") if p.name.isdecimal()}
+    archives = {int(p.stem) for root in (generations / "patches", generations / "packages", common.UPDATE / "dev")
+                for p in root.glob("*.zip") if p.stem.isdecimal()}
+    known = published_builds() | archives | reserved
+    if not known or max(known) < BASE_BUILD:
+        raise SystemExit("fetch release tags or restore local build history before allocating a build")
+    # A stray large tag or archive must not silently raise the limit.
+    latest = max(known)
+    if sum(BASE_BUILD < n <= latest for n in known) != latest - BASE_BUILD:
+        raise SystemExit(f"gap in build history after v{BASE_BUILD}, fetch tags and restore reservations")
+    return latest
+
+
+def check_number(version):
+    latest = high_water()
+    if version >= 0xffffffff:
+        raise SystemExit("reserve a higher build for recovery")
+    if version < latest:
+        raise SystemExit("a higher build has already been reserved")
+    if version > latest + 1:
+        raise SystemExit(f"unexpected build jump from {latest} to {version}, use {latest + 1}")
+    if version == latest and not (common.UPDATE / "generations/builds" / str(version)).is_file():
+        raise SystemExit(f"build {version} already exists without a matching reservation, use {latest + 1}")
+
+
+def reserve(mode, version, blob, *, write, required=False):
     """Reserve before asking for signatures, even across abandoned stages."""
     root = common.UPDATE / "generations/builds"
     record = root / str(version)
     track = "prerelease" if mode == "prerelease" else "release"
     expected = track + " " + hashlib.sha256(blob).hexdigest()
-    if any(int(p.name) > version for p in root.glob("*") if p.name.isdecimal()):
-        raise SystemExit("a higher build has already been reserved")
+    check_number(version)
     if record.exists():
         if record.read_text() != expected:
             raise SystemExit("build already reserved for different bytes or track")
+    elif required:
+        raise SystemExit("missing build reservation, restore the signing history")
     elif write:
         root.mkdir(parents=True, exist_ok=True)
         with record.open("x") as out:

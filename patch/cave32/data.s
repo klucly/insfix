@@ -233,6 +233,8 @@ fav_menu_time: .long 0
 # One second. A shorter stall on the open menu does not re-read favorites.
 fav_gap: .long 0x3f800000
 # One status write per launch, then update:// may check again.
+track_revision: .long 0
+clicked_revision: .long 0
 upd_boot: .byte 0
 upd_busy: .byte 0
 spam_busy: .byte 0
@@ -265,6 +267,9 @@ s_if_btn: .asciz "InsFixSpam"
 s_if_on: .asciz "InsFixOn"
 s_if_off: .asciz "InsFixOff"
 s_spam_row: .asciz "btnHideSpam"
+s_track_row: .asciz "btnInsFixTrack"
+s_release: .asciz "InsFixRelease"
+s_preview: .asciz "InsFixPrerelease"
 # insurgency\cfg\insfix_spam.cfg
 s_mark:
     .short 0x69,0x6e,0x73,0x75,0x72,0x67,0x65,0x6e,0x63,0x79

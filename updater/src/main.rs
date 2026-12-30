@@ -1,7 +1,10 @@
 mod bundle;
 mod delta;
+mod helper;
 mod install;
 mod layout;
+#[cfg(windows)]
+mod process;
 #[cfg(windows)]
 mod windows;
 
@@ -71,6 +74,27 @@ fn run() -> Result<String> {
         game.join("insurgency.exe").is_file(),
         "Place InsFix.exe beside insurgency.exe, then run it again."
     );
+    // Track switches can cancel and requeue before the game exits. One
+    // waiter consumes whichever request is still present at that point.
+    #[cfg(windows)]
+    let _waiter = if pid.is_some() {
+        let state = install::check_path(&game, ".insfix")?;
+        fs::create_dir_all(&state)?;
+        let path = install::check_path(&state, "waiter.lock")?;
+        let file = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(fs::TryLockError::WouldBlock) => return Ok(String::new()),
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        None
+    };
     #[cfg(windows)]
     {
         windows::wait_for_exit(pid)?;
@@ -78,6 +102,11 @@ fn run() -> Result<String> {
     #[cfg(not(windows))]
     ensure!(pid.is_none(), "--wait requires the Windows build");
     let install = install::Game::open(&game)?;
+    // A track switch may cancel an already queued request while this
+    // process is waiting for the game. Never turn that into an online update.
+    if pid.is_some() && !game.join(REQUEST[0]).try_exists()? {
+        return Ok(String::new());
+    }
     if action == "track" {
         if let Some(preview) = selection {
             install.set_track(preview)?;
