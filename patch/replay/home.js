@@ -170,6 +170,46 @@ async function test(page) {
     console.log(result);
     assert.equal(result.waiting, 0);
     assert.equal(result.stable, 0);
+    for (const width of [320, 360, 480, 481, 560, 561, 580, 900, 901, 1280]) {
+        await page.setViewportSize({width, height: 470});
+        await page.evaluate(() => {
+            const el = id => document.getElementById(id);
+            const buttons = ["tab-servers", "tab-news", "ver", "btn-reload", "btn-update"];
+            const top = document.querySelector("header").getBoundingClientRect().bottom;
+            for (const view of ["view-servers", "view-news"]) {
+                if (parseFloat(getComputedStyle(el(view)).top) !== top)
+                    throw Error(`${view} misaligned at ${innerWidth}px`);
+            }
+            for (const [state, message] of [
+                ["no_preview", "No prereleases available"], ["limited", "Retry prerelease"],
+                ["idle", "Update"], ["queued", "Exit game to update"],
+                ["ready", "Restart to take effect"], ["same", "Awaiting release"]
+            ]) {
+                window.UPDATE_TRACK = state === "same" ? "Release" : "Prerelease";
+                window.INSTALLED_LABEL = state === "same" ? "1.0.2-pre.1" : "1.0.1";
+                window.PATCH_LABEL = state === "idle" ? "1".repeat(42) + "-pre.1" : window.INSTALLED_LABEL;
+                window.UPDATE_STATE = state;
+                for (const timer of timers) timer.callback();
+                pending["update_status.js"].onload();
+                if (el("btn-update").textContent !== message) throw Error("missing state " + state);
+                const rects = [];
+                for (const id of buttons) {
+                    const node = el(id);
+                    const r = node.getBoundingClientRect();
+                    if (!r.width || r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > top ||
+                        (id !== "ver" && node.scrollWidth > node.clientWidth) ||
+                        rects.some(b => r.left < b.right && r.right > b.left &&
+                                        r.top < b.bottom && r.bottom > b.top)) {
+                        throw Error(`Home header at ${innerWidth}px, ${state}, ${id}`);
+                    }
+                    rects.push(r);
+                }
+                if (state === "idle" && !el("ver").title.includes(window.PATCH_LABEL))
+                    throw Error("truncated offer missing from tooltip");
+            }
+        });
+    }
+    assert.deepEqual(errors, []);
 }
 
 (async () => {

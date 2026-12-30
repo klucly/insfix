@@ -93,9 +93,7 @@ replay_click:
     pop ebx
     ret
 
-.globl upd_restart
-upd_restart:
-    ud2
+.globl vm_install, snd_ok, upd_restart_go, fake_IAT_LOADLIB, fake_IAT_GETPROC, fake_IAT_GETMOD
 
 .section .note.GNU-stack,"",@progbits
 

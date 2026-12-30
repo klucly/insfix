@@ -209,6 +209,7 @@ extern void home_tests(const char *);
 extern void runtime_tests(void);
 extern void table_tests(void);
 extern void mute_tests(void);
+extern void host_tests(void);
 extern void service_tests(void);
 
 int main(int argc, char **argv) {
@@ -218,6 +219,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "runtime")) { runtime_tests(); return 0; }
     if (!strcmp(argv[1], "tables")) { table_tests(); return 0; }
     if (!strcmp(argv[1], "mute")) { mute_tests(); return 0; }
+    if (!strcmp(argv[1], "host")) { host_tests(); return 0; }
     if (!strcmp(argv[1], "services")) { service_tests(); return 0; }
     if (!strcmp(argv[1], "arrival")) { arrival_tests(); return 0; }
     if (!strcmp(argv[1], "cache")) { cache_tests(); return 0; }

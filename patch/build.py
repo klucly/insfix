@@ -473,6 +473,15 @@ def check_relocations(objects):
             raise SystemExit(f"unsupported client relocation before linking: {line}")
 
 
+def check_client_instructions(elf):
+    """Reject Linux i386 interrupts in the code that will ship in client.dll."""
+    listing = subprocess.check_output(
+        ["objdump", "-d", "-M", "intel", "--no-show-raw-insn", "-j", ".text", elf], text=True)
+    for line in listing.splitlines():
+        if re.search(r"\bint\s+0x80\b", line):
+            raise SystemExit(f"Linux syscall in Windows client: {line.strip()}")
+
+
 def check_scheduler_layout(sym):
     """Compare the compiler's field offsets with actual native state labels."""
     fields = {k.removeprefix("rust_offset_"): v for k, v in sym.items()
@@ -517,6 +526,7 @@ def assemble(source_root):
     reloc = subprocess.run(["objdump", "-r", str(elf)], check=True, capture_output=True, text=True)
     if "R_" in reloc.stdout:
         raise SystemExit("cave still has relocations:\n" + reloc.stdout)
+    check_client_instructions(elf)
     sym = {}
     text = subprocess.run(["nm", str(elf)], check=True, capture_output=True, text=True).stdout
     for line in text.splitlines():

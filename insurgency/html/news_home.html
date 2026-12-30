@@ -133,6 +133,35 @@ header {
 	top: 48px;
 	bottom: 0;
 }
+/* Leave separate rows for the tabs and the longest update messages. */
+@media (max-width: 900px) {
+	header { height: 90px; }
+	.tools {
+		left: 8px;
+		top: 48px;
+		display: -webkit-box;
+		display: flex;
+		-webkit-box-pack: end;
+		justify-content: flex-end;
+		text-align: right;
+		white-space: nowrap;
+	}
+	.tool { flex: none; }
+	#ver {
+		min-width: 0;
+		-webkit-box-flex: 1;
+		flex: 1;
+	}
+	#view-servers, #view-news { top: 90px; }
+}
+@media (min-width: 481px) and (max-width: 560px) {
+	#ver { max-width: 136px; }
+}
+@media (max-width: 480px) {
+	.tab, .tool, #btn-update.is-disabled { padding: 0 6px; }
+	.tab, .tool { font-size: 14px; }
+	#ver { font-size: 12px; max-width: calc(100% - 256px); }
+}
 #news-list {
 	position: absolute;
 	left: 0;
@@ -667,6 +696,9 @@ header {
 		paintButton(btn, label, href, disabled);
 		if (vcur !== text) setText(ver, text);
 		var title = "Installed " + installed + " (build " + window.PATCH_VER + "). " + track + " selected.";
+		if (window.PATCH_LABEL && window.PATCH_LABEL !== installed) {
+			title += " " + window.PATCH_LABEL + " available.";
+		}
 		if (experimental && track === "Release" && st === "same") {
 			title += " Waiting for the next higher release.";
 		}

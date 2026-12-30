@@ -26,6 +26,8 @@ The services scenario uses simulated Win32 thread creation and a manually draine
 
 With Node, Playwright and its Firefox runtime installed, run `node patch/replay/home.js`. Set FIREFOX to the executable path of a compatible Firefox runtime to override the default. With FIREFOX set, the script also works with just the playwright-core package on the Node module path. The test runs the real page with controlled script delivery and counts mutation records under the app, excluding transport script tags. Each cycle delivers all four polls synchronously. It checks the news revision marker, loading older caches, retrying failed reads and displaying a large post without repeated full reads. Elapsed time excludes disk access and the 500 ms waits.
 
+The replay also checks Home at ten widths from 320 to 1280 pixels. It checks both content offsets, update messages, button boundaries and the full offered version in the tooltip. It uses fallback fonts. Check the shipped fonts in the game separately.
+
 ## Scoreboard mute
 
 Run `python3 patch/test_browser.py BrowserReplay.test_mute` to exercise the production chat and sound hooks with a simulated voice object and block list. [The fixture](mute.c) counts calls through to the game before, during and after a mute. It checks both path separators, case-sensitive matching, truncation at the end of the 260-byte name buffer, other players, server messages, footsteps, gunfire and unavailable voice state. This replay does not install the engine hook, render a scoreboard or play audio.
@@ -33,6 +35,8 @@ Run `python3 patch/test_browser.py BrowserReplay.test_mute` to exercise the prod
 [Table tests](tables.c) exercise the Play pool, rules queue and Home refresh through the assembly entry points. They pin the behavior at 7e47ac6, including distinct port keys, reuse at capacity, preservation of widget bindings, queue wraparound and saturation, compaction order and empty replies. Run `python3 patch/test_browser.py BrowserReplay.test_tables`.
 
 The table scenario also supplies Steam favorites methods to the real edit command. It checks add and remove, the fallback query port, retained populated rows, deferred deletion during refresh and the 128-row Home limit. It never writes to a Steam account.
+
+Run `python3 patch/test_browser.py BrowserReplay.test_host` to exercise sound initialization and the legacy restart handler. [The host fixture](host.c) supplies a synthetic engine entry and Windows imports. It checks both four-argument VirtualProtect calls, the original protection flags, cache flush and error paths. It stops before launching a process. Verify real startup and mute behavior on native Windows and Proton separately.
 
 ## Home refresh
 

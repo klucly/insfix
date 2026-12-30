@@ -1,11 +1,7 @@
-Welcome to the first public release of InsFix for Insurgency (2014)!
+Fixed a startup crash on Windows 10 when InsFix initializes scoreboard mute.
 
-What's new
+If InsFix 1.0.1 crashes before you reach Home, close the game and run InsFix.exe from the folder containing insurgency.exe. Keep the .insfix folder in place. After the update finishes, start the 32-bit game through Steam.
 
-- Fixed the server browser.
-- Known spam servers are hidden by default. To show them, turn off "Hide spam servers" under Settings > Game, then refresh the server list.
-- You can join active servers and manage Steam favorites directly from Home.
-- Your profile shows lifetime kills and captured objectives from Steam.
-- Scoreboard mute now also covers text chat, command subtitles and radio calls.
-- Fixed an issue that could cause false "Bad CRC" errors when joining a server.
-- Addressed vulnerabilities in caption handling, entity processing, model loading and voice chat.
+Experimental updates are optional. Under Settings > Game > InsFix > Update track, choose Prerelease to try experimental builds. Release remains the default. Switching back to Release keeps your installed build until a newer stable update arrives.
+
+Home now shows the installed version and available update more clearly on narrow screens. It can also restore a missing or invalid InsFix.exe from the saved signed release when you click Update.

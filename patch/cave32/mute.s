@@ -125,25 +125,23 @@ vm_play:
     mov ecx, 1
     lea_va eax, snd_cont
     jmp dword ptr [eax]
-# edx = protection. esi = any address in the page. eax = 0, or -errno.
-# ebx is preserved. This is the Linux i386 mprotect syscall. Proton's
-# VirtualProtect enters NtProtectVirtualMemory, writes the engine header
-# under kernel write watches, and raises instead of returning.
+
+# esi = sound entry, edi = VirtualProtect, edx = desired protection.
+# Both calls need a writable DWORD for the fourth argument, even when
+# restoring permissions. Reuse the caller's module-handle slot.
 vm_prot:
-    push ebx
-    mov eax, esi
-    and eax, 0xfffff000
-    mov ebx, eax
-    mov ecx, 0x1000
-    mov eax, 125
-    int 0x80
-    pop ebx
+    lea eax, [esp + 4]
+    push eax
+    push edx
+    push 8
+    push esi
+    call edi
     ret
 
 # Patch engine S_StartSound once, from the main-menu paint. snd_ok stays
 # 0 when engine.dll is not loaded yet, so the next paint tries again. A
 # prologue that is not the expected eight bytes is left alone. A failed
-# mprotect is recorded and not retried, so the menu still paints.
+# protection change is recorded and not retried, so the menu still paints.
 vm_install:
     push ebx
     push esi
@@ -176,15 +174,26 @@ vm_install:
     push edi
     call_iat IAT_LOADLIB
     test eax, eax
-    jz vm_ipop
+    jz vm_ibad
     mov ebp, eax
-    mov edx, 7
+    lea_va eax, s_flush
+    push eax
+    push ebp
+    call_iat IAT_GETPROC
+    test eax, eax
+    jz vm_ibad
+    mov [esp + 4], eax
+    lea_va eax, s_protect
+    push eax
+    push ebp
+    call_iat IAT_GETPROC
+    test eax, eax
+    jz vm_ibad
+    mov edi, eax
+    mov edx, 0x40               # PAGE_EXECUTE_READWRITE
     call vm_prot
     test eax, eax
-    jz vm_opened
-    mov dword ptr [ebx + snd_cont - vars], eax
-    jmp vm_ibad
-vm_opened:
+    jz vm_ibad
     call vm_here
 vm_here:
     pop eax
@@ -198,20 +207,23 @@ vm_here:
     mov dword ptr [esi + 1], eax
     mov word ptr [esi + 5], 0x9090
     mov byte ptr [esi + 7], 0x90
-    lea_va eax, s_flush
-    push eax
-    push ebp
-    call_iat IAT_GETPROC
-    test eax, eax
-    jz vm_iflush
+    mov eax, [esp + 4]
     push 8
     push esi
     push -1
     call eax
-vm_iflush:
-    mov edx, 5
+    mov ebp, eax
+    mov edx, [esp]
     call vm_prot
+    # After writing, keep the continuation even if flush or restore failed.
+    test eax, eax
+    jz vm_ifailed
+    test ebp, ebp
+    jz vm_ifailed
     mov byte ptr [ebx + snd_ok - vars], 1
+    jmp vm_ipop
+vm_ifailed:
+    mov byte ptr [ebx + snd_ok - vars], 3
     jmp vm_ipop
 vm_ibad:
     mov byte ptr [ebx + snd_ok - vars], 2

@@ -128,8 +128,8 @@ upd_click:
 uc_out:
     ret
 
-# Restart is a different link from the check. Steam's reaper waits for
-# every descendant, so the helper has to be started outside this process.
+# Older Home pages can still request a Steam restart. The current update
+# flow waits for the player to exit and does not use this command.
 # cdecl, two arguments: LoadLibraryExA, GetProcAddress. Preserves ebx.
 upd_restart_go:
     push ebx
@@ -143,130 +143,6 @@ upd_restart_go:
     push eax
     call upd_restart
     add esp, 8
-    pop edi
-    pop esi
-    pop ebx
-    ret
-
-# i386 Linux syscalls. Used to start the relaunch helper from Proton,
-# where the game is a 32-bit Linux process. Callee-saved registers only.
-.globl linux_open
-linux_open:
-    push ebx
-    mov eax, 5
-    mov ebx, [esp + 8]
-    xor ecx, ecx
-    xor edx, edx
-    int 0x80
-    pop ebx
-    ret
-
-.globl linux_read
-linux_read:
-    push ebx
-    mov eax, 3
-    mov ebx, [esp + 8]
-    mov ecx, [esp + 12]
-    mov edx, [esp + 16]
-    int 0x80
-    pop ebx
-    ret
-
-.globl linux_close
-linux_close:
-    push ebx
-    mov eax, 6
-    mov ebx, [esp + 8]
-    int 0x80
-    pop ebx
-    ret
-
-# int linux_open_mode(path, flags, mode). open(2) with the caller's flags.
-.globl linux_open_mode
-linux_open_mode:
-    push ebx
-    mov eax, 5
-    mov ebx, [esp + 8]
-    mov ecx, [esp + 12]
-    mov edx, [esp + 16]
-    int 0x80
-    pop ebx
-    ret
-
-# int linux_write(fd, buf, n).
-.globl linux_write
-linux_write:
-    push ebx
-    mov eax, 4
-    mov ebx, [esp + 8]
-    mov ecx, [esp + 12]
-    mov edx, [esp + 16]
-    int 0x80
-    pop ebx
-    ret
-
-.globl linux_access
-linux_access:
-    push ebx
-    mov eax, 33
-    mov ebx, [esp + 8]
-    mov ecx, 1
-    int 0x80
-    pop ebx
-    ret
-
-.globl linux_getpid
-linux_getpid:
-    mov eax, 20
-    int 0x80
-    ret
-
-# int linux_exec_wait(path, argv, envp). Child exit code, or -1.
-.globl linux_exec_wait
-linux_exec_wait:
-    push ebx
-    push esi
-    push edi
-    push ebp
-    mov eax, 2
-    int 0x80
-    cmp eax, 0
-    jl lew_fail
-    jne lew_parent
-    mov ebx, [esp + 20]
-    mov ecx, [esp + 24]
-    mov edx, [esp + 28]
-    mov eax, 11
-    int 0x80
-    mov ebx, 127
-    mov eax, 1
-    int 0x80
-lew_parent:
-    mov ebx, eax
-    sub esp, 4
-lew_wait:
-    mov eax, 7
-    mov ecx, esp
-    xor edx, edx
-    int 0x80
-    cmp eax, -4
-    je lew_wait
-    cmp eax, 0
-    jl lew_fail_sp
-    mov eax, [esp]
-    mov ecx, eax
-    and ecx, 0x7f
-    jnz lew_fail_sp
-    shr eax, 8
-    and eax, 0xff
-    add esp, 4
-    jmp lew_out
-lew_fail_sp:
-    add esp, 4
-lew_fail:
-    mov eax, -1
-lew_out:
-    pop ebp
     pop edi
     pop esi
     pop ebx

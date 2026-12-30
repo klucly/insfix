@@ -243,13 +243,15 @@ menu_real: .byte 0
 # 1 after Steam totals were drawn with no NWI row. The next ready paint
 # tries the cached row once the panel byte +0x1b1 is set.
 menu_pending: .byte 0
-# 0 retry, 1 engine sound start is hooked, 2 prologue mismatch or mprotect failed.
+# 0 retry, 1 hooked, 2 skipped, 3 hooked but cache flush or protection restore failed.
 snd_ok: .byte 0
 .balign 4
-# Continuation when snd_ok is 1. Negative errno when mprotect failed.
+# Continuation whenever the hook has been written (1 or 3).
 snd_cont: .long 0
 s_update: .asciz "update://"
 s_flush: .asciz "FlushInstructionCache"
+s_protect: .asciz "VirtualProtect"
+.balign 2
 s_engw:
     .word 0x65, 0x6e, 0x67, 0x69, 0x6e, 0x65, 0x2e, 0x64, 0x6c, 0x6c, 0
 s_restart: .asciz "restart://"

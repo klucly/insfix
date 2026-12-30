@@ -69,13 +69,17 @@ def compile_replay(work):
     (work / "cave32/responses.s").write_text(responses)
     # Section GC keeps the same spam parser and drops unused update workers.
     build.compile_rust(work / "runtime.o")
+    # Use the real restart handler. Service tests still own the worker stub.
+    subprocess.run(build.CC + ["-Dupd_go=unused_upd_go",
+                    "-c", build.PATCH / "upd_win.c", "-o", "win.o"], cwd=work, check=True)
     subprocess.run(["as", "--32", "-I", build.PATCH, "-o", "adapter.o", FIXTURES / "adapter.s"],
                    cwd=work, check=True)
     subprocess.run(["gcc", "-m32", "-O2", "-Wall", "-Wextra", "-Werror", "-no-pie",
                     FIXTURES / "scenarios.c", FIXTURES / "cache.c", FIXTURES / "refresh.c",
                     FIXTURES / "arrival.c", FIXTURES / "services.c", FIXTURES / "mute.c",
                     FIXTURES / "tables.c", FIXTURES / "home.c", FIXTURES / "runtime.c", "adapter.o",
-                    "runtime.o", "-Wl,--gc-sections", "-o", "replay"], cwd=work, check=True)
+                    FIXTURES / "host.c", "win.o", "runtime.o", "-Wl,--gc-sections", "-o", "replay"],
+                   cwd=work, check=True)
     return work / "replay"
 
 
@@ -138,6 +142,9 @@ class BrowserReplay(unittest.TestCase):
 
     def test_mute(self):
         subprocess.run([self.binary, "mute"], cwd=self.binary.parent, check=True, timeout=5)
+
+    def test_host(self):
+        subprocess.run([self.binary, "host"], cwd=self.binary.parent, check=True, timeout=5)
 
     def test_mismatch(self):
         expected = (FIXTURES / "expected.txt").read_text()

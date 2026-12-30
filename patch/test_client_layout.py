@@ -12,6 +12,17 @@ else:
 
 
 class ClientLayoutTest(unittest.TestCase):
+    def test_linux_interrupt_rejected_only_as_an_instruction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            obj = Path(tmp) / "test.o"
+            for code in (b"mov $0x80cd, %eax", b"int $0x80"):
+                subprocess.run(["as", "--32", "-o", obj], input=b".text\n" + code + b"\n", check=True)
+                if code.startswith(b"mov"):
+                    build.check_client_instructions(obj)
+                else:
+                    with self.assertRaisesRegex(SystemExit, "Linux syscall"):
+                        build.check_client_instructions(obj)
+
     def test_scheduler_offsets_follow_native_labels(self):
         sym = dict(vars=4096, queue=4096 + 196, cb_depth=4103, rust_offset_cb_depth=7)
         build.check_scheduler_layout(sym)
