@@ -5,8 +5,8 @@
    Plain HTTP stays on for the dev server. HTTPS is only for GitHub. */
 #ifndef UPD_EMBED_H
 #define UPD_EMBED_H
-#define UPD_VERSION 48
-#define UPD_LABEL "1.0.1"
+#define UPD_VERSION 49
+#define UPD_LABEL "1.0.2"
 #define UPD_CHANNEL 0
 #define UPD_OFFER "/g0-manifest.json"
 #define UPD_PREVIEW "https://raw.githubusercontent.com/klucly/insfix/refs/heads/insfix-prerelease"

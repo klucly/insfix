@@ -1,7 +1,9 @@
-Fixed a startup crash on Windows 10 when InsFix initializes scoreboard mute.
+Fixed a Windows 10 crash that could stop Insurgency from reaching the main menu when InsFix initialized scoreboard mute.
 
-If InsFix 1.0.1 crashes before you reach Home, close the game and run InsFix.exe from the folder containing insurgency.exe. Keep the .insfix folder in place. After the update finishes, start the 32-bit game through Steam.
+If 1.0.1 crashes on startup, close the game and run InsFix.exe from the folder containing insurgency.exe. Keep the .insfix folder in place. Confirm the update, then launch the 32-bit game through Steam.
 
-Experimental updates are optional. Under Settings > Game > InsFix > Update track, choose Prerelease to try experimental builds. Release remains the default. Switching back to Release keeps your installed build until a newer stable update arrives.
+You can now opt into experimental builds under Settings > Game > InsFix > Update track. Release is the default. Choose Prerelease to see experimental updates when available. Switching back to Release keeps your installed build until a newer stable update arrives.
 
-Home now shows the installed version and available update more clearly on narrow screens. It can also restore a missing or invalid InsFix.exe from the saved signed release when you click Update.
+Home now shows the installed version and update controls more clearly on narrow screens. When you click Update, InsFix can restore a missing or invalid InsFix.exe from your saved signed release.
+
+If you cannot open the game or the installer, download InsFixRecovery.exe from the official GitHub release. Place it beside insurgency.exe and run .\InsFixRecovery.exe --restore in PowerShell to restore a missing installer. Use --restore --replace to replace a damaged copy.
